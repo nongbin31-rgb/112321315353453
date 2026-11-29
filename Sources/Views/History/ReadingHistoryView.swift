@@ -65,6 +65,7 @@ private struct HistoryReaderLaunchPayload: Identifiable {
     let chapters: [MangaChapter]
     let initialChapter: MangaChapter
     let initialPageIndex: Int?
+    let initialPageOffsetRatio: Double?
 }
 
 /// 浏览足迹页（完整阅读历史：按时间自然分组 + 搜索与未收藏筛选 + 左滑删除 + 一键补收藏 + 一键续读）
@@ -181,7 +182,8 @@ public struct ReadingHistoryView: View {
                     manga: payload.manga,
                     chapters: payload.chapters,
                     initialChapter: payload.initialChapter,
-                    initialPageIndex: payload.initialPageIndex
+                    initialPageIndex: payload.initialPageIndex,
+                    initialPageOffsetRatio: payload.initialPageOffsetRatio
                 )
                 .environmentObject(store)
             }
@@ -673,6 +675,7 @@ public struct ReadingHistoryView: View {
                 let progress = store.progress(for: resolvedManga) ?? store.progress(for: manga)
                 let targetChapter: MangaChapter
                 let targetPageIndex: Int
+                let targetPageOffsetRatio: Double?
 
                 if let progress,
                    !progress.isCompleted,
@@ -684,20 +687,30 @@ public struct ReadingHistoryView: View {
                    ) {
                     targetChapter = resolved.chapter
                     targetPageIndex = resolved.pageIndex
+                    targetPageOffsetRatio = resolved.pageOffsetRatio
                 } else if let histChapterID = item.lastChapterID,
-                          let match = chapters.first(where: { $0.id == histChapterID }) {
-                    targetChapter = match
-                    targetPageIndex = item.lastPageIndex ?? 0
+                          let matchIdx = chapters.firstIndex(where: { $0.id == histChapterID }) {
+                    if item.lastIsAtChapterBottom == true {
+                        targetChapter = (matchIdx + 1 < chapters.count) ? chapters[matchIdx + 1] : chapters[matchIdx]
+                        targetPageIndex = 0
+                        targetPageOffsetRatio = nil
+                    } else {
+                        targetChapter = chapters[matchIdx]
+                        targetPageIndex = item.lastPageIndex ?? 0
+                        targetPageOffsetRatio = item.lastPageOffsetRatio
+                    }
                 } else {
                     targetChapter = firstChapter
                     targetPageIndex = 0
+                    targetPageOffsetRatio = nil
                 }
 
                 readerLaunchPayload = HistoryReaderLaunchPayload(
                     manga: resolvedManga,
                     chapters: chapters,
                     initialChapter: targetChapter,
-                    initialPageIndex: targetPageIndex
+                    initialPageIndex: targetPageIndex,
+                    initialPageOffsetRatio: targetPageOffsetRatio
                 )
             }
 

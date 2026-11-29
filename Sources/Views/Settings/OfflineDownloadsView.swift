@@ -228,7 +228,8 @@ public struct OfflineDownloadsView: View {
                 manga: payload.manga,
                 chapters: payload.chapters,
                 initialChapter: payload.initialChapter,
-                initialPageIndex: payload.initialPageIndex
+                initialPageIndex: payload.initialPageIndex,
+                initialPageOffsetRatio: payload.initialPageOffsetRatio
             )
             .environmentObject(store)
         }
@@ -259,12 +260,15 @@ public struct OfflineDownloadsView: View {
     private func openOfflineReader(summary: OfflineMangaSummary, chapter: MangaChapter) {
         let allChapters = summary.chapters.map(\.chapter)
         let saved = store.progress(for: summary.manga)
-        let pageIndex = (saved?.chapterID == chapter.id) ? saved?.pageIndex : 0
+        let shouldResume = (saved?.chapterID == chapter.id) && (saved?.isChapterFinished != true)
+        let pageIndex = shouldResume ? saved?.pageIndex : 0
+        let pageOffsetRatio = shouldResume ? saved?.pageOffsetRatio : nil
         launchPayload = OfflineReaderPayload(
             manga: summary.manga,
             chapters: allChapters,
             initialChapter: chapter,
-            initialPageIndex: pageIndex
+            initialPageIndex: pageIndex,
+            initialPageOffsetRatio: pageOffsetRatio
         )
     }
 }
@@ -275,4 +279,5 @@ private struct OfflineReaderPayload: Identifiable {
     let chapters: [MangaChapter]
     let initialChapter: MangaChapter
     let initialPageIndex: Int?
+    let initialPageOffsetRatio: Double?
 }

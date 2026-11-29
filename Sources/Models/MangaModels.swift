@@ -1083,6 +1083,10 @@ public struct ReadingHistoryItem: Identifiable, Codable, Equatable, Sendable {
     public var lastChapterTitle: String?
     public var lastPageIndex: Int?
     public var lastTotalPages: Int?
+    /// 条漫单张长图内部的归一化纵向偏移比例（0.0 ~ 1.0，向后兼容旧存档）
+    public var lastPageOffsetRatio: Double?
+    /// 是否已滑至该话最底部（用于区分长图刚开始看与真正读完）
+    public var lastIsAtChapterBottom: Bool?
 
     public init(
         manga: Manga,
@@ -1090,7 +1094,9 @@ public struct ReadingHistoryItem: Identifiable, Codable, Equatable, Sendable {
         lastChapterID: String? = nil,
         lastChapterTitle: String? = nil,
         lastPageIndex: Int? = nil,
-        lastTotalPages: Int? = nil
+        lastTotalPages: Int? = nil,
+        lastPageOffsetRatio: Double? = nil,
+        lastIsAtChapterBottom: Bool? = nil
     ) {
         self.manga = manga
         self.viewedAt = viewedAt
@@ -1098,11 +1104,21 @@ public struct ReadingHistoryItem: Identifiable, Codable, Equatable, Sendable {
         self.lastChapterTitle = lastChapterTitle
         self.lastPageIndex = lastPageIndex
         self.lastTotalPages = lastTotalPages
+        self.lastPageOffsetRatio = lastPageOffsetRatio
+        self.lastIsAtChapterBottom = lastIsAtChapterBottom
     }
 
     public var progressRatio: Double? {
         guard let pageIndex = lastPageIndex, let total = lastTotalPages, total > 0 else {
             return nil
+        }
+        if let offset = lastPageOffsetRatio {
+            if lastIsAtChapterBottom == true {
+                return 1.0
+            }
+            let clampedIndex = Double(min(max(pageIndex, 0), total - 1))
+            let clampedOffset = min(max(offset, 0.0), 0.999)
+            return min(0.994, max(0.0, (clampedIndex + clampedOffset) / Double(total)))
         }
         return min(1.0, max(0.0, Double(pageIndex + 1) / Double(total)))
     }
@@ -1210,6 +1226,10 @@ public struct ReadingProgress: Codable, Equatable, Sendable {
     public var totalPages: Int?
     public var chapterIndex: Int?
     public var totalChapters: Int?
+    /// 条漫单张长图内部的归一化纵向偏移比例（0.0 ~ 1.0；翻页模式为 nil，向后兼容旧存档）
+    public var pageOffsetRatio: Double?
+    /// 条漫视口是否已真正触及当前话末尾（避免最后一张超长图刚露头即误判为本话已读完）
+    public var isAtChapterBottom: Bool?
     public var updatedAt: Date
 
     public init(
@@ -1220,6 +1240,8 @@ public struct ReadingProgress: Codable, Equatable, Sendable {
         totalPages: Int? = nil,
         chapterIndex: Int? = nil,
         totalChapters: Int? = nil,
+        pageOffsetRatio: Double? = nil,
+        isAtChapterBottom: Bool? = nil,
         updatedAt: Date = Date()
     ) {
         self.mangaKey = mangaKey
@@ -1229,16 +1251,46 @@ public struct ReadingProgress: Codable, Equatable, Sendable {
         self.totalPages = totalPages
         self.chapterIndex = chapterIndex
         self.totalChapters = totalChapters
+        self.pageOffsetRatio = pageOffsetRatio
+        self.isAtChapterBottom = isAtChapterBottom
         self.updatedAt = updatedAt
     }
 
-    /// 综合阅读进度比例（0.0 ~ 1.0）：单话按页码占比计算，多话结合当前话序数与页码综合计算
-    public var progressRatio: Double? {
+    /// 当前所记录的这一话是否已真正阅读完毕
+    public var isChapterFinished: Bool {
+        if isManuallyMarkedCompleted { return true }
+        guard let totalPages, totalPages > 0 else { return false }
+        if isAtChapterBottom == true { return true }
+        if let offset = pageOffsetRatio {
+            return pageIndex >= totalPages - 1 && offset >= 0.92
+        }
+        return pageIndex >= totalPages - 1
+    }
+
+    /// 单话内部的精细阅读完成比例（0.0 ~ 1.0）
+    public var currentChapterFraction: Double? {
         guard let totalPages, totalPages > 0 else { return nil }
-        let pageFraction = min(1.0, max(0.0, Double(pageIndex + 1) / Double(totalPages)))
+        if let offset = pageOffsetRatio {
+            if isAtChapterBottom == true {
+                return 1.0
+            }
+            let clampedIndex = Double(min(max(pageIndex, 0), totalPages - 1))
+            let clampedOffset = min(max(offset, 0.0), 0.999)
+            return min(0.994, max(0.0, (clampedIndex + clampedOffset) / Double(totalPages)))
+        }
+        return min(1.0, max(0.0, Double(pageIndex + 1) / Double(totalPages)))
+    }
+
+    /// 综合阅读进度比例（0.0 ~ 1.0）：单话按页码与页内偏移综合计算，多话结合当前话序数综合计算
+    public var progressRatio: Double? {
+        guard let pageFraction = currentChapterFraction else { return nil }
         if let totalChapters, totalChapters > 1, let chapterIndex, chapterIndex >= 0 {
             let clampedChapter = min(chapterIndex, totalChapters - 1)
-            return min(1.0, max(0.0, (Double(clampedChapter) + pageFraction) / Double(totalChapters)))
+            let combined = (Double(clampedChapter) + pageFraction) / Double(totalChapters)
+            if clampedChapter == totalChapters - 1 && pageOffsetRatio != nil && !isChapterFinished {
+                return min(0.994, max(0.0, combined))
+            }
+            return min(1.0, max(0.0, combined))
         }
         return pageFraction
     }
@@ -1258,6 +1310,19 @@ public struct ReadingProgress: Codable, Equatable, Sendable {
     public var percentageInt: Int? {
         guard let ratio = progressRatio else { return nil }
         return Int((ratio * 100).rounded())
+    }
+}
+
+/// 统一续读定位目标（携带目标章节、页码索引及条漫长图内部偏移比例）
+public struct ResumeReadingTarget: Equatable, Sendable {
+    public let chapter: MangaChapter
+    public let pageIndex: Int
+    public let pageOffsetRatio: Double?
+
+    public init(chapter: MangaChapter, pageIndex: Int, pageOffsetRatio: Double? = nil) {
+        self.chapter = chapter
+        self.pageIndex = pageIndex
+        self.pageOffsetRatio = pageOffsetRatio
     }
 }
 

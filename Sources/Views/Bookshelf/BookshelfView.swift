@@ -248,7 +248,8 @@ public struct BookshelfView: View {
                     manga: payload.manga,
                     chapters: payload.chapters,
                     initialChapter: payload.initialChapter,
-                    initialPageIndex: payload.initialPageIndex
+                    initialPageIndex: payload.initialPageIndex,
+                    initialPageOffsetRatio: payload.initialPageOffsetRatio
                 )
                 .environmentObject(store)
             }
@@ -1062,7 +1063,8 @@ public struct BookshelfView: View {
                     manga: resolvedManga,
                     chapters: chapters,
                     initialChapter: target.chapter,
-                    initialPageIndex: target.pageIndex
+                    initialPageIndex: target.pageIndex,
+                    initialPageOffsetRatio: target.pageOffsetRatio
                 )
             }
 
@@ -1239,6 +1241,7 @@ private struct BookshelfReaderLaunchPayload: Identifiable {
     let chapters: [MangaChapter]
     let initialChapter: MangaChapter
     let initialPageIndex: Int?
+    let initialPageOffsetRatio: Double?
 }
 
 struct MangaGridCard: View {

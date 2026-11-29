@@ -68,7 +68,8 @@ public struct MangaDetailView: View {
                 manga: currentManga,
                 chapters: payload.chapters,
                 initialChapter: payload.initialChapter,
-                initialPageIndex: payload.initialPageIndex
+                initialPageIndex: payload.initialPageIndex,
+                initialPageOffsetRatio: payload.initialPageOffsetRatio
             )
             .environmentObject(store)
         }
@@ -186,7 +187,8 @@ public struct MangaDetailView: View {
                             launchPayload = ReaderLaunchPayload(
                                 chapters: chapters,
                                 initialChapter: target.chapter,
-                                initialPageIndex: target.pageIndex
+                                initialPageIndex: target.pageIndex,
+                                initialPageOffsetRatio: target.pageOffsetRatio
                             )
                         }
                     } label: {
@@ -488,10 +490,12 @@ public struct MangaDetailView: View {
 
                         HStack(spacing: 10) {
                             Button {
+                                let shouldResumeInChapter = isCurrent && (saved?.isChapterFinished != true)
                                 launchPayload = ReaderLaunchPayload(
                                     chapters: chapters,
                                     initialChapter: chapter,
-                                    initialPageIndex: isCurrent ? saved?.pageIndex : 0
+                                    initialPageIndex: shouldResumeInChapter ? saved?.pageIndex : 0,
+                                    initialPageOffsetRatio: shouldResumeInChapter ? saved?.pageOffsetRatio : nil
                                 )
                             } label: {
                                 HStack(spacing: 8) {
@@ -743,6 +747,7 @@ private struct ReaderLaunchPayload: Identifiable {
     let chapters: [MangaChapter]
     let initialChapter: MangaChapter
     let initialPageIndex: Int?
+    let initialPageOffsetRatio: Double?
 }
 
 private struct InsetCardModifier: ViewModifier {

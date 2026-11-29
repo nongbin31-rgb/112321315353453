@@ -550,6 +550,8 @@ public final class AppStore: ObservableObject {
                     totalPages: totalPages,
                     chapterIndex: finalChapterIndex,
                     totalChapters: existing.totalChapters,
+                    pageOffsetRatio: nil,
+                    isAtChapterBottom: true,
                     updatedAt: now
                 )
             } else {
@@ -561,6 +563,8 @@ public final class AppStore: ObservableObject {
                     totalPages: 1,
                     chapterIndex: nil,
                     totalChapters: existing?.totalChapters,
+                    pageOffsetRatio: nil,
+                    isAtChapterBottom: true,
                     updatedAt: now
                 )
             }
@@ -649,6 +653,8 @@ public final class AppStore: ObservableObject {
                 totalPages: existing.totalPages,
                 chapterIndex: completedIndex,
                 totalChapters: chapters.count,
+                pageOffsetRatio: nil,
+                isAtChapterBottom: true,
                 updatedAt: existing.updatedAt
             )
             return
@@ -667,41 +673,47 @@ public final class AppStore: ObservableObject {
             totalPages: existing.totalPages,
             chapterIndex: matchedIndex,
             totalChapters: chapters.count,
+            pageOffsetRatio: existing.pageOffsetRatio,
+            isAtChapterBottom: existing.isAtChapterBottom,
             updatedAt: existing.updatedAt
         )
     }
 
-    /// 根据当前阅读进度解析续读目标：若上次已读到某话最后一页且后面有更新章节，则自动定位到下一话第 1 页
+    /// 根据当前阅读进度解析续读目标：
+    /// - 条漫支持透传长图内部归一化偏移比例 `pageOffsetRatio`；
+    /// - 仅当当前话真正读到底部（`isChapterFinished`）时才自动切入下一话，彻底避免最后一张超长图刚露头就跳话断片。
     public func resolveResumeTarget(
         for manga: Manga,
         fallbackManga: Manga? = nil,
         chapters: [MangaChapter],
         allowRestartWhenCompleted: Bool = true
-    ) -> (chapter: MangaChapter, pageIndex: Int)? {
+    ) -> ResumeReadingTarget? {
         guard let firstChapter = chapters.first else { return nil }
         let currentProgress = progress(for: manga) ?? fallbackManga.flatMap { progress(for: $0) }
 
         guard let currentProgress else {
-            return (firstChapter, 0)
+            return ResumeReadingTarget(chapter: firstChapter, pageIndex: 0, pageOffsetRatio: nil)
         }
         if allowRestartWhenCompleted && currentProgress.isCompleted {
-            return (firstChapter, 0)
+            return ResumeReadingTarget(chapter: firstChapter, pageIndex: 0, pageOffsetRatio: nil)
         }
         guard let matchIndex = chapters.firstIndex(where: { $0.id == currentProgress.chapterID }) else {
-            return (firstChapter, 0)
+            return ResumeReadingTarget(chapter: firstChapter, pageIndex: 0, pageOffsetRatio: nil)
         }
 
-        let finishedCurrentChapter: Bool
-        if let totalPages = currentProgress.totalPages, totalPages > 0 {
-            finishedCurrentChapter = currentProgress.pageIndex >= totalPages - 1
-        } else {
-            finishedCurrentChapter = false
+        if currentProgress.isChapterFinished {
+            if matchIndex + 1 < chapters.count {
+                return ResumeReadingTarget(chapter: chapters[matchIndex + 1], pageIndex: 0, pageOffsetRatio: nil)
+            }
+            // 当前已是最新一话且已读到底部，从本话开头重新阅读，避免一进入就停在末尾空白区
+            return ResumeReadingTarget(chapter: chapters[matchIndex], pageIndex: 0, pageOffsetRatio: nil)
         }
 
-        if finishedCurrentChapter, matchIndex + 1 < chapters.count {
-            return (chapters[matchIndex + 1], 0)
-        }
-        return (chapters[matchIndex], max(0, currentProgress.pageIndex))
+        return ResumeReadingTarget(
+            chapter: chapters[matchIndex],
+            pageIndex: max(0, currentProgress.pageIndex),
+            pageOffsetRatio: currentProgress.pageOffsetRatio
+        )
     }
 
     /// 是否到达定时静默追更冷却时间（默认 6 小时）
@@ -748,7 +760,9 @@ public final class AppStore: ObservableObject {
         pageIndex: Int,
         totalPages: Int? = nil,
         chapterIndex: Int? = nil,
-        totalChapters: Int? = nil
+        totalChapters: Int? = nil,
+        pageOffsetRatio: Double? = nil,
+        isAtChapterBottom: Bool? = nil
     ) {
         let existing = progressMap[manga.compositeKey]
         let resolvedTotalPages: Int?
@@ -768,6 +782,8 @@ public final class AppStore: ObservableObject {
             totalPages: resolvedTotalPages,
             chapterIndex: chapterIndex ?? existing?.chapterIndex,
             totalChapters: totalChapters ?? existing?.totalChapters,
+            pageOffsetRatio: pageOffsetRatio,
+            isAtChapterBottom: isAtChapterBottom,
             updatedAt: Date()
         )
 
@@ -776,7 +792,9 @@ public final class AppStore: ObservableObject {
             manga: manga,
             chapter: chapter,
             pageIndex: pageIndex,
-            totalPages: resolvedTotalPages
+            totalPages: resolvedTotalPages,
+            pageOffsetRatio: pageOffsetRatio,
+            isAtChapterBottom: isAtChapterBottom
         )
     }
 
@@ -814,7 +832,7 @@ public final class AppStore: ObservableObject {
         return result
     }
 
-    /// 记录浏览漫画详情（同本自动去重置顶并保留已有阅读章节页码）
+    /// 记录浏览漫画详情（同本自动去重置顶并保留已有阅读章节页码与长图偏移）
     public func recordHistoryView(manga: Manga) {
         guard !pauseReadingHistory else { return }
         let key = manga.compositeKey
@@ -827,7 +845,9 @@ public final class AppStore: ObservableObject {
             lastChapterID: existing?.lastChapterID ?? progressFallback?.chapterID,
             lastChapterTitle: existing?.lastChapterTitle ?? progressFallback?.chapterTitle,
             lastPageIndex: existing?.lastPageIndex ?? progressFallback?.pageIndex,
-            lastTotalPages: existing?.lastTotalPages ?? progressFallback?.totalPages
+            lastTotalPages: existing?.lastTotalPages ?? progressFallback?.totalPages,
+            lastPageOffsetRatio: existing?.lastPageOffsetRatio ?? progressFallback?.pageOffsetRatio,
+            lastIsAtChapterBottom: existing?.lastIsAtChapterBottom ?? progressFallback?.isAtChapterBottom
         )
         upsertReadingHistory(entry)
     }
@@ -837,7 +857,9 @@ public final class AppStore: ObservableObject {
         manga: Manga,
         chapter: MangaChapter,
         pageIndex: Int,
-        totalPages: Int?
+        totalPages: Int?,
+        pageOffsetRatio: Double? = nil,
+        isAtChapterBottom: Bool? = nil
     ) {
         guard !pauseReadingHistory else { return }
         let entry = ReadingHistoryItem(
@@ -846,7 +868,9 @@ public final class AppStore: ObservableObject {
             lastChapterID: chapter.id,
             lastChapterTitle: chapter.title,
             lastPageIndex: pageIndex,
-            lastTotalPages: totalPages
+            lastTotalPages: totalPages,
+            lastPageOffsetRatio: pageOffsetRatio,
+            lastIsAtChapterBottom: isAtChapterBottom
         )
         upsertReadingHistory(entry)
     }
