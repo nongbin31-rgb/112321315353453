@@ -30,7 +30,7 @@ targets:
       path: Sources/App/Info.plist
       properties:
         CFBundleDevelopmentRegion: zh-Hans
-        CFBundleDisplayName: FristLove
+        CFBundleDisplayName: FirstLove
         CFBundleLocalizations:
           - zh-Hans
         CFBundleShortVersionString: "1.0.0"

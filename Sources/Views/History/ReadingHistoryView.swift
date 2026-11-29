@@ -226,32 +226,36 @@ public struct ReadingHistoryView: View {
 
             Spacer(minLength: 8)
 
-            Menu {
-                Toggle(isOn: $store.pauseReadingHistory) {
-                    Label("暂停记录足迹（无痕）", systemImage: "eye.slash")
-                }
-
-                if !store.readingHistory.isEmpty {
-                    Divider()
-
-                    Button(role: .destructive) {
-                        showingClearAlert = true
-                    } label: {
-                        Label("清空全部足迹", systemImage: "trash")
+            HStack(spacing: 8) {
+                Menu {
+                    Toggle(isOn: $store.pauseReadingHistory) {
+                        Label("暂停记录足迹（无痕）", systemImage: "eye.slash")
                     }
+
+                    if !store.readingHistory.isEmpty {
+                        Divider()
+
+                        Button(role: .destructive) {
+                            showingClearAlert = true
+                        } label: {
+                            Label("清空全部足迹", systemImage: "trash")
+                        }
+                    }
+                } label: {
+                    Image(systemName: store.pauseReadingHistory ? "eye.slash.fill" : "ellipsis.circle")
+                        .font(.system(size: 16.5, weight: .semibold))
+                        .foregroundStyle(store.pauseReadingHistory ? Color.orange : Color.accentColor)
+                        .frame(width: 32, height: 32)
+                        .background(
+                            (store.pauseReadingHistory ? Color.orange : Color.accentColor).opacity(0.12),
+                            in: Circle()
+                        )
+                        .contentShape(Circle())
                 }
-            } label: {
-                Image(systemName: store.pauseReadingHistory ? "eye.slash.fill" : "ellipsis.circle")
-                    .font(.system(size: 16.5, weight: .semibold))
-                    .foregroundStyle(store.pauseReadingHistory ? Color.orange : Color.accentColor)
-                    .frame(width: 32, height: 32)
-                    .background(
-                        (store.pauseReadingHistory ? Color.orange : Color.accentColor).opacity(0.12),
-                        in: Circle()
-                    )
-                    .contentShape(Circle())
+                .accessibilityLabel("足迹设置与清空")
+
+                HeaderSettingsButton()
             }
-            .accessibilityLabel("足迹设置与清空")
         }
         .frame(minHeight: 40)
         .padding(.horizontal, 16)

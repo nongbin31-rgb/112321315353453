@@ -341,6 +341,8 @@ public struct DiscoverView: View {
                         .contentShape(Circle())
                 }
                 .accessibilityLabel("视图排布与分页模式，当前为\(store.discoverLayoutStyle.displayName)")
+
+                HeaderSettingsButton(buttonSize: 30, iconSize: 15.5)
             }
             .layoutPriority(1)
         }

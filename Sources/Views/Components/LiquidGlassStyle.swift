@@ -344,3 +344,29 @@ public extension View {
         }
     }
 }
+
+/// 顶部栏通用设置入口按钮（与书架 / 发现 / 足迹顶栏视觉与交互一致）
+public struct HeaderSettingsButton: View {
+    public var buttonSize: CGFloat
+    public var iconSize: CGFloat
+
+    public init(buttonSize: CGFloat = 32, iconSize: CGFloat = 16) {
+        self.buttonSize = buttonSize
+        self.iconSize = iconSize
+    }
+
+    public var body: some View {
+        NavigationLink {
+            SettingsView(embeddedInNavigation: true)
+        } label: {
+            Image(systemName: "gearshape")
+                .font(.system(size: iconSize, weight: .semibold))
+                .foregroundStyle(.primary)
+                .frame(width: buttonSize, height: buttonSize)
+                .background(Color(uiColor: .secondarySystemFill), in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("打开设置")
+    }
+}

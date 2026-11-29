@@ -41,7 +41,7 @@ public struct SettingsView: View {
                             .shadow(color: .black.opacity(0.12), radius: 6, x: 0, y: 3)
 
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("FristLove")
+                            Text("FirstLove")
                                 .font(.headline.weight(.bold))
                             Text("版本 1.0.0 · 双核 AI 超分引擎")
                                 .font(.footnote)

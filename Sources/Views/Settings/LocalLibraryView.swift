@@ -36,7 +36,7 @@ public struct LocalLibraryView: View {
                 }
                 .disabled(library.isImporting)
             } footer: {
-                Text("支持一次多选导入多个 .cbz、.zip、.pdf 或 .epub 漫画文件，也支持在系统「文件」App 中选择用 FristLove 直接打开。导入后无需解压占双倍空间，且完整支持 AI 超分、滤镜与全部翻页特效。")
+                Text("支持一次多选导入多个 .cbz、.zip、.pdf 或 .epub 漫画文件，也支持在系统「文件」App 中选择用 FirstLove 直接打开。导入后无需解压占双倍空间，且完整支持 AI 超分、滤镜与全部翻页特效。")
             }
 
             if let noticeText {
