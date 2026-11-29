@@ -31,6 +31,7 @@ public struct SnapPageReaderView: UIViewControllerRepresentable {
     public let filterConfig: ImageFilterConfig
     public let isCompareMode: Bool
     public let isRightToLeft: Bool
+    public let isVertical: Bool
     public let turningEffect: PageTurningEffect
     public let soundEnabled: Bool
     public let background: ReaderBackground
@@ -43,7 +44,7 @@ public struct SnapPageReaderView: UIViewControllerRepresentable {
     @Binding public var currentPageIndex: Int
     public var externalJumpNonce: Int = 0
     public let onSingleTap: () -> Void
-    public var onTapLocation: ((CGFloat, Bool) -> Void)? = nil
+    public var onTapLocation: ((CGPoint, Bool) -> Void)? = nil
     public let onStatusUpdate: (String) -> Void
     public var onImageLoaded: ((UIImage) -> Void)? = nil
     public var onPageReady: ((Int) -> Void)? = nil
@@ -56,6 +57,7 @@ public struct SnapPageReaderView: UIViewControllerRepresentable {
         filterConfig: ImageFilterConfig = ImageFilterConfig.defaultConfig(),
         isCompareMode: Bool,
         isRightToLeft: Bool,
+        isVertical: Bool = false,
         turningEffect: PageTurningEffect,
         soundEnabled: Bool,
         background: ReaderBackground = .followSystem,
@@ -68,7 +70,7 @@ public struct SnapPageReaderView: UIViewControllerRepresentable {
         currentPageIndex: Binding<Int>,
         externalJumpNonce: Int = 0,
         onSingleTap: @escaping () -> Void,
-        onTapLocation: ((CGFloat, Bool) -> Void)? = nil,
+        onTapLocation: ((CGPoint, Bool) -> Void)? = nil,
         onStatusUpdate: @escaping (String) -> Void,
         onImageLoaded: ((UIImage) -> Void)? = nil,
         onPageReady: ((Int) -> Void)? = nil
@@ -80,6 +82,7 @@ public struct SnapPageReaderView: UIViewControllerRepresentable {
         self.filterConfig = filterConfig
         self.isCompareMode = isCompareMode
         self.isRightToLeft = isRightToLeft
+        self.isVertical = isVertical
         self.turningEffect = turningEffect
         self.soundEnabled = soundEnabled
         self.background = background
@@ -139,6 +142,8 @@ public struct SnapPageReaderView: UIViewControllerRepresentable {
         uiViewController.applyConfiguration(
             pages: pages,
             isRightToLeft: isRightToLeft,
+            isVertical: isVertical,
+            isInstantMode: turningEffect == .instant,
             targetIndex: currentPageIndex,
             animated: isExternalJump ? false : (turningEffect == .snapPage),
             forceImmediate: isExternalJump
@@ -191,20 +196,21 @@ public struct SnapPageReaderView: UIViewControllerRepresentable {
                 onSingleTap: { [weak self] in
                     self?.parent.onSingleTap()
                 },
-                onTapLocation: { [weak self] normalizedX, isZoomed in
+                onTapLocation: { [weak self] normalizedPoint, isZoomed in
                     if let handler = self?.parent.onTapLocation {
-                        handler(normalizedX, isZoomed)
+                        handler(normalizedPoint, isZoomed)
                     } else {
                         self?.parent.onSingleTap()
                     }
                 },
-                onStatusUpdate: parent.onStatusUpdate,
-                onZoomChanged: { [weak collectionView] scale in
-                    // 核心手势隔离：当单页处于放大状态时，锁死外层水平翻页手势，杜绝冲突！
-                    let shouldEnableScroll = scale <= 1.01
-                    if collectionView?.isScrollEnabled != shouldEnableScroll {
-                        collectionView?.isScrollEnabled = shouldEnableScroll
+                onStatusUpdate: { [weak self] text in
+                    if indexPath.item == self?.parent.currentPageIndex {
+                        self?.parent.onStatusUpdate(text)
                     }
+                },
+                onZoomChanged: { [weak self] scale in
+                    // 核心手势隔离：当单页处于放大状态时，锁死外层翻页手势，杜绝冲突！
+                    self?.viewController?.setPageZoomed(scale > 1.01, forPageIndex: indexPath.item)
                 },
                 onImageLoaded: { [weak self] img in
                     if indexPath.item == self?.parent.currentPageIndex {
@@ -258,7 +264,7 @@ public struct SnapPageReaderView: UIViewControllerRepresentable {
     }
 }
 
-public final class SnapPageViewController: UIViewController {
+public final class SnapPageViewController: UIViewController, UIGestureRecognizerDelegate {
     fileprivate let coordinator: SnapPageReaderView.Coordinator
     var collectionView: UICollectionView!
     fileprivate var layout: SnapPageFlowLayout!
@@ -268,11 +274,16 @@ public final class SnapPageViewController: UIViewController {
     fileprivate var pendingTargetIndex: Int?
     fileprivate var isProgrammaticScrolling = false
     fileprivate var hasInitiallyPositioned = false
+    fileprivate var isInstantMode: Bool
+    fileprivate var isCurrentPageZoomed = false
+    private var instantPanGesture: UIPanGestureRecognizer!
+    private var hasTriggeredInstantStep = false
 
     init(coordinator: SnapPageReaderView.Coordinator) {
         self.coordinator = coordinator
         self.currentDisplayIndex = coordinator.parent.currentPageIndex
         self.pages = coordinator.parent.pages
+        self.isInstantMode = (coordinator.parent.turningEffect == .instant)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -393,6 +404,7 @@ public final class SnapPageViewController: UIViewController {
         updateBackgroundStyle(coordinator.parent.background)
 
         layout = SnapPageFlowLayout()
+        layout.scrollDirection = coordinator.parent.isVertical ? .vertical : .horizontal
         collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: layout)
         collectionView.backgroundColor = view.backgroundColor
         collectionView.isPagingEnabled = true
@@ -410,6 +422,126 @@ public final class SnapPageViewController: UIViewController {
         )
 
         view.addSubview(collectionView)
+
+        // 零延迟模式专用手势：禁用跟手滑动，达到轻滑阈值后直接无动画瞬切到相邻页
+        instantPanGesture = UIPanGestureRecognizer(target: self, action: #selector(handleInstantPan(_:)))
+        instantPanGesture.maximumNumberOfTouches = 1
+        instantPanGesture.cancelsTouchesInView = true
+        instantPanGesture.delegate = self
+        view.addGestureRecognizer(instantPanGesture)
+
+        syncScrollAndGestureState()
+    }
+
+    func setPageZoomed(_ isZoomed: Bool, forPageIndex pageIndex: Int) {
+        if isZoomed {
+            if pageIndex == currentDisplayIndex {
+                isCurrentPageZoomed = true
+                syncScrollAndGestureState()
+            }
+        } else if pageIndex == currentDisplayIndex {
+            isCurrentPageZoomed = false
+            syncScrollAndGestureState()
+        }
+    }
+
+    func syncScrollAndGestureState() {
+        guard isViewLoaded else { return }
+        if isInstantMode {
+            if collectionView.isScrollEnabled {
+                collectionView.isScrollEnabled = false
+            }
+            let allowInstantPan = !isCurrentPageZoomed && !coordinator.parent.isCompareMode
+            if instantPanGesture.isEnabled != allowInstantPan {
+                instantPanGesture.isEnabled = allowInstantPan
+            }
+        } else {
+            if instantPanGesture.isEnabled {
+                instantPanGesture.isEnabled = false
+            }
+            let shouldEnableScroll = !isCurrentPageZoomed
+            if collectionView.isScrollEnabled != shouldEnableScroll {
+                collectionView.isScrollEnabled = shouldEnableScroll
+            }
+        }
+    }
+
+    public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === instantPanGesture else { return true }
+        guard isInstantMode,
+              !isCurrentPageZoomed,
+              !coordinator.parent.isCompareMode,
+              pages.count > 1 else {
+            return false
+        }
+
+        let velocity = instantPanGesture.velocity(in: view)
+        if coordinator.parent.isVertical {
+            // 上下翻页：仅响应垂直滑动意图，水平滑动让位给边缘返回手势
+            return abs(velocity.y) > abs(velocity.x) * 1.15
+        } else {
+            // 左右翻页：仅响应水平滑动意图
+            return abs(velocity.x) > abs(velocity.y) * 1.15
+        }
+    }
+
+    @objc private func handleInstantPan(_ gesture: UIPanGestureRecognizer) {
+        guard isInstantMode, !isCurrentPageZoomed, !coordinator.parent.isCompareMode else { return }
+
+        let isVertical = coordinator.parent.isVertical
+        let translation = gesture.translation(in: view)
+        let velocity = gesture.velocity(in: view)
+        let primaryDelta = isVertical ? translation.y : translation.x
+        let primaryVelocity = isVertical ? velocity.y : velocity.x
+        let effectiveRTL = !isVertical && coordinator.parent.isRightToLeft
+
+        switch gesture.state {
+        case .began:
+            hasTriggeredInstantStep = false
+
+        case .changed:
+            guard !hasTriggeredInstantStep else { return }
+            // 位移超过 42pt 立即无动画瞬切，一次拖动仅切一页，真正做到零延迟响应
+            if abs(primaryDelta) >= 42.0 {
+                let wantsNext = effectiveRTL ? (primaryDelta > 0) : (primaryDelta < 0)
+                hasTriggeredInstantStep = true
+                commitInstantPageStep(wantsNext: wantsNext)
+            }
+
+        case .ended:
+            guard !hasTriggeredInstantStep else {
+                hasTriggeredInstantStep = false
+                return
+            }
+            // 兜底短距离快速轻扫（位移 >= 18pt 且速度 >= 300pt/s）
+            if abs(primaryDelta) >= 18.0 && abs(primaryVelocity) >= 300.0 {
+                let wantsNext = effectiveRTL ? (primaryDelta > 0) : (primaryDelta < 0)
+                commitInstantPageStep(wantsNext: wantsNext)
+            }
+            hasTriggeredInstantStep = false
+
+        case .cancelled, .failed:
+            hasTriggeredInstantStep = false
+
+        default:
+            break
+        }
+    }
+
+    private func commitInstantPageStep(wantsNext: Bool) {
+        let targetIndex = wantsNext ? (currentDisplayIndex + 1) : (currentDisplayIndex - 1)
+        guard pages.indices.contains(targetIndex) else { return }
+
+        isProgrammaticScrolling = false
+        isCurrentPageZoomed = false
+        currentDisplayIndex = targetIndex
+        scrollToPage(at: targetIndex, animated: false, forceReposition: true)
+        syncScrollAndGestureState()
+
+        if coordinator.parent.currentPageIndex != targetIndex {
+            coordinator.parent.currentPageIndex = targetIndex
+        }
+        coordinator.playPageFeedback()
     }
 
     public override func viewDidLayoutSubviews() {
@@ -434,21 +566,32 @@ public final class SnapPageViewController: UIViewController {
     func applyConfiguration(
         pages: [MangaPage],
         isRightToLeft: Bool,
+        isVertical: Bool,
+        isInstantMode: Bool,
         targetIndex: Int,
         animated: Bool,
         forceImmediate: Bool = false
     ) {
         guard isViewLoaded else { return }
 
+        self.isInstantMode = isInstantMode
+        syncScrollAndGestureState()
+
         let oldPages = self.pages
         self.pages = pages
 
-        let semantic: UISemanticContentAttribute = isRightToLeft ? .forceRightToLeft : .forceLeftToRight
-        if collectionView.semanticContentAttribute != semantic {
+        let targetDirection: UICollectionView.ScrollDirection = isVertical ? .vertical : .horizontal
+        let semantic: UISemanticContentAttribute = (!isVertical && isRightToLeft) ? .forceRightToLeft : .forceLeftToRight
+        if layout.scrollDirection != targetDirection || collectionView.semanticContentAttribute != semantic {
+            layout.scrollDirection = targetDirection
             collectionView.semanticContentAttribute = semantic
+            layout.invalidateLayout()
             collectionView.reloadData()
+            collectionView.layoutIfNeeded()
+            isCurrentPageZoomed = false
             currentDisplayIndex = targetIndex
             scrollToPage(at: targetIndex, animated: false, forceReposition: true)
+            syncScrollAndGestureState()
             return
         }
 
@@ -461,9 +604,11 @@ public final class SnapPageViewController: UIViewController {
 
         if isFirstDataLoad || !hasInitiallyPositioned {
             hasInitiallyPositioned = true
+            isCurrentPageZoomed = false
             currentDisplayIndex = targetIndex
             collectionView.layoutIfNeeded()
             scrollToPage(at: targetIndex, animated: false, forceReposition: true)
+            syncScrollAndGestureState()
             DispatchQueue.main.async { [weak self] in
                 self?.scrollToPage(at: targetIndex, animated: false, forceReposition: true)
             }
@@ -473,8 +618,10 @@ public final class SnapPageViewController: UIViewController {
         // 外部进度条或锚点显式指令直接定位：强制清掉在途滚动状态无动画直达
         if forceImmediate {
             isProgrammaticScrolling = false
+            isCurrentPageZoomed = false
             currentDisplayIndex = targetIndex
             scrollToPage(at: targetIndex, animated: false, forceReposition: true)
+            syncScrollAndGestureState()
             return
         }
 
@@ -488,8 +635,13 @@ public final class SnapPageViewController: UIViewController {
             return
         }
 
+        isCurrentPageZoomed = false
         currentDisplayIndex = targetIndex
         scrollToPage(at: targetIndex, animated: animated)
+        syncScrollAndGestureState()
+        if !animated {
+            coordinator.playPageFeedback()
+        }
     }
 
     func scrollToPage(at index: Int, animated: Bool, forceReposition: Bool = false) {
@@ -506,16 +658,20 @@ public final class SnapPageViewController: UIViewController {
             return
         }
 
-        if !collectionView.isScrollEnabled {
+        if !isInstantMode && !collectionView.isScrollEnabled {
             collectionView.isScrollEnabled = true
         }
 
+        let scrollPosition: UICollectionView.ScrollPosition = (layout.scrollDirection == .vertical)
+            ? .centeredVertically
+            : .centeredHorizontally
+
         if animated {
             isProgrammaticScrolling = true
-            collectionView.scrollToItem(at: indexPath, at: .centeredHorizontally, animated: true)
+            collectionView.scrollToItem(at: indexPath, at: scrollPosition, animated: true)
         } else {
             isProgrammaticScrolling = false
-            collectionView.scrollToItem(at: indexPath, at: .centeredHorizontally, animated: false)
+            collectionView.scrollToItem(at: indexPath, at: scrollPosition, animated: false)
         }
     }
 
@@ -527,10 +683,17 @@ public final class SnapPageViewController: UIViewController {
         }
         let visibleIndexPaths = cv.indexPathsForVisibleItems
         guard !visibleIndexPaths.isEmpty else { return nil }
+        let isVertical = (layout.scrollDirection == .vertical)
         let closest = visibleIndexPaths.min(by: { a, b in
-            let centerA = cv.layoutAttributesForItem(at: a)?.center.x ?? .greatestFiniteMagnitude
-            let centerB = cv.layoutAttributesForItem(at: b)?.center.x ?? .greatestFiniteMagnitude
-            return abs(centerA - centerPoint.x) < abs(centerB - centerPoint.x)
+            if isVertical {
+                let centerA = cv.layoutAttributesForItem(at: a)?.center.y ?? .greatestFiniteMagnitude
+                let centerB = cv.layoutAttributesForItem(at: b)?.center.y ?? .greatestFiniteMagnitude
+                return abs(centerA - centerPoint.y) < abs(centerB - centerPoint.y)
+            } else {
+                let centerA = cv.layoutAttributesForItem(at: a)?.center.x ?? .greatestFiniteMagnitude
+                let centerB = cv.layoutAttributesForItem(at: b)?.center.x ?? .greatestFiniteMagnitude
+                return abs(centerA - centerPoint.x) < abs(centerB - centerPoint.x)
+            }
         })
         return closest?.item
     }
@@ -541,7 +704,9 @@ public final class SnapPageViewController: UIViewController {
         guard pages.indices.contains(newIndex) else { return }
 
         if currentDisplayIndex != newIndex {
+            isCurrentPageZoomed = false
             currentDisplayIndex = newIndex
+            syncScrollAndGestureState()
             if coordinator.parent.currentPageIndex != newIndex {
                 coordinator.parent.currentPageIndex = newIndex
                 coordinator.playPageFeedback()
@@ -550,20 +715,21 @@ public final class SnapPageViewController: UIViewController {
     }
 }
 
-/// 通过显式绑定 page.id 保证 UICollectionViewCell 复用时 SwiftUI 正确重建单页状态与缩放视图；
-/// 同一页面更新超分/对比/背景配置时 page.id 不变，保留已加载原图并原地刷新
+/// 原地复用单页容器视图：去掉 `.id(page.id)` 强制重建，复用 ZoomableImageView 与纸纹图层，
+/// 切页时由外部 ComicPageSlot 同步换图并由 ZoomableImageView.resetToken 自动复位缩放比例。
 private struct SnapPageRootView: View {
-    let pageView: ComicPageCellView
+    let contentView: ComicPageSlotContentView
 
     var body: some View {
-        pageView.id(pageView.page.id)
+        contentView
     }
 }
 
-/// 承载 ComicPageCellView 的 UICollectionViewCell
+/// 承载 ComicPageSlotContentView 的 UICollectionViewCell（全生命周期原地复用，零整树重建）
 final class SnapPageHostingCell: UICollectionViewCell {
     static let reuseIdentifier = "SnapPageHostingCell"
 
+    private let pageSlot = ComicPageSlot()
     private var hostingController: UIHostingController<SnapPageRootView>?
     private var currentPage: MangaPage?
     private var currentConfig: ImageUpscalerConfig?
@@ -580,7 +746,7 @@ final class SnapPageHostingCell: UICollectionViewCell {
     private var currentTextureTarget: ReaderTextureTarget = .both
     private var currentImageOnlyBackdrop: ReaderImageOnlyBackdrop = .paperTint
     private var currentOnSingleTap: (() -> Void)?
-    private var currentOnTapLocation: ((CGFloat, Bool) -> Void)?
+    private var currentOnTapLocation: ((CGPoint, Bool) -> Void)?
     private var currentOnStatusUpdate: ((String) -> Void)?
     private var currentOnZoomChanged: ((CGFloat) -> Void)?
     private var currentOnImageLoaded: ((UIImage) -> Void)?
@@ -614,7 +780,7 @@ final class SnapPageHostingCell: UICollectionViewCell {
         textureTarget: ReaderTextureTarget = .both,
         imageOnlyBackdrop: ReaderImageOnlyBackdrop = .paperTint,
         onSingleTap: @escaping () -> Void,
-        onTapLocation: ((CGFloat, Bool) -> Void)? = nil,
+        onTapLocation: ((CGPoint, Bool) -> Void)? = nil,
         onStatusUpdate: @escaping (String) -> Void,
         onZoomChanged: @escaping (CGFloat) -> Void,
         onImageLoaded: ((UIImage) -> Void)? = nil,
@@ -641,7 +807,15 @@ final class SnapPageHostingCell: UICollectionViewCell {
         self.currentOnImageLoaded = onImageLoaded
         self.currentOnPageReady = onPageReady
 
-        let rootView = SnapPageRootView(pageView: buildPageView())
+        // 同步原地切换 Slot：命中内存缓存时 0ms 原子换图，未命中则清旧图防残影
+        pageSlot.prepareForPageSwitch(
+            page: page,
+            config: config,
+            isEnabled: isEnabled,
+            filterConfig: filterConfig
+        )
+
+        let rootView = SnapPageRootView(contentView: buildPageView())
         let hostBgColor = ReaderTextureCache.resolvedHostUIColor(
             background: background,
             texture: texture,
@@ -726,7 +900,7 @@ final class SnapPageHostingCell: UICollectionViewCell {
                 textureTarget: textureTarget,
                 imageOnlyBackdrop: imageOnlyBackdrop
             )
-            existing.rootView = SnapPageRootView(pageView: buildPageView())
+            existing.rootView = SnapPageRootView(contentView: buildPageView())
         }
     }
 
@@ -734,7 +908,7 @@ final class SnapPageHostingCell: UICollectionViewCell {
         guard currentPage != nil, currentIsCompareMode != isCompareMode else { return }
         self.currentIsCompareMode = isCompareMode
         if let existing = hostingController {
-            existing.rootView = SnapPageRootView(pageView: buildPageView())
+            existing.rootView = SnapPageRootView(contentView: buildPageView())
         }
     }
 
@@ -763,11 +937,19 @@ final class SnapPageHostingCell: UICollectionViewCell {
         )
     }
 
-    private func buildPageView() -> ComicPageCellView {
+    private func buildPageView() -> ComicPageSlotContentView {
         guard let page = currentPage, let config = currentConfig else {
-            return ComicPageCellView(
+            return ComicPageSlotContentView(
+                slot: pageSlot,
                 page: MangaPage(index: 0, imageURL: ""),
                 config: ImageUpscalerConfig(),
+                isEnabled: false,
+                transitionAfterUpscaled: true,
+                filterConfig: ImageFilterConfig.defaultConfig(),
+                isCompareMode: false,
+                showSpineShadow: false,
+                isRightToLeft: false,
+                isVerticalPaging: false,
                 background: currentBackground,
                 texture: currentTexture,
                 textureOpacity: currentTextureOpacity,
@@ -775,11 +957,14 @@ final class SnapPageHostingCell: UICollectionViewCell {
                 textureGrainDensity: currentTextureGrainDensity,
                 textureTarget: currentTextureTarget,
                 imageOnlyBackdrop: currentImageOnlyBackdrop,
+                showDividingLine: true,
                 onSingleTap: {},
+                onTapLocation: nil,
                 onStatusUpdate: { _ in }
             )
         }
-        return ComicPageCellView(
+        return ComicPageSlotContentView(
+            slot: pageSlot,
             page: page,
             config: config,
             isEnabled: currentIsEnabled,
@@ -788,6 +973,7 @@ final class SnapPageHostingCell: UICollectionViewCell {
             isCompareMode: currentIsCompareMode,
             showSpineShadow: false,
             isRightToLeft: currentIsRightToLeft,
+            isVerticalPaging: false,
             background: currentBackground,
             texture: currentTexture,
             textureOpacity: currentTextureOpacity,
@@ -795,6 +981,7 @@ final class SnapPageHostingCell: UICollectionViewCell {
             textureGrainDensity: currentTextureGrainDensity,
             textureTarget: currentTextureTarget,
             imageOnlyBackdrop: currentImageOnlyBackdrop,
+            showDividingLine: true,
             onSingleTap: currentOnSingleTap ?? {},
             onTapLocation: currentOnTapLocation,
             onStatusUpdate: currentOnStatusUpdate ?? { _ in },

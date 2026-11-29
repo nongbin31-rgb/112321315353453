@@ -25,6 +25,10 @@ public struct MangaDetailView: View {
         resolvedManga ?? manga
     }
 
+    private var isLocalManga: Bool {
+        currentManga.sourceID == LocalMangaSource.sourceID
+    }
+
     private var isSaved: Bool {
         store.isInBookshelf(currentManga)
     }
@@ -284,7 +288,11 @@ public struct MangaDetailView: View {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(Color.blue.opacity(0.12))
                         .frame(width: 32, height: 32)
-                    Image(systemName: currentMode == .verticalWebtoon ? "rectangle.portrait.and.arrow.forward" : "book.closed")
+                    Image(
+                        systemName: currentMode == .verticalWebtoon
+                            ? "rectangle.portrait.and.arrow.forward"
+                            : (currentMode == .pagedVertical ? "arrow.up.arrow.down" : "book.closed")
+                    )
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(Color.blue)
                 }
@@ -342,20 +350,22 @@ public struct MangaDetailView: View {
                 Text("章节列表 (\(chapters.count))")
                     .font(.headline)
 
-                if isOfflineFallback {
-                    Text("离线模式")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.orange)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Color.orange.opacity(0.14), in: Capsule())
-                } else if downloadedCount > 0 {
-                    Text("已缓存 \(downloadedCount)")
-                        .font(.caption2.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(.green)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Color.green.opacity(0.14), in: Capsule())
+                if !isLocalManga {
+                    if isOfflineFallback {
+                        Text("离线模式")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.orange.opacity(0.14), in: Capsule())
+                    } else if downloadedCount > 0 {
+                        Text("已缓存 \(downloadedCount)")
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.green)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.green.opacity(0.14), in: Capsule())
+                    }
                 }
 
                 Spacer()
@@ -389,65 +399,67 @@ public struct MangaDetailView: View {
                         .accessibilityLabel(isChapterListDescending ? "当前倒序，点击切换为正序" : "当前正序，点击切换为倒序")
                     }
 
-                    if activeCount > 0 {
-                        Button {
-                            downloadManager.cancelDownloads(for: mangaKey)
-                        } label: {
-                            Label("取消缓存 (\(activeCount))", systemImage: "stop.circle.fill")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.orange)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(Color.orange.opacity(0.14), in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                    } else if allDownloaded {
-                        Menu {
-                            Button(role: .destructive) {
-                                showingDeleteMangaDownloadsAlert = true
-                            } label: {
-                                Label("清空本漫离线缓存", systemImage: "trash")
-                            }
-                        } label: {
-                            Label("已全本缓存", systemImage: "checkmark.circle.fill")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.green)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(Color.green.opacity(0.14), in: Capsule())
-                        }
-                    } else if !isOfflineFallback {
-                        HStack(spacing: 6) {
-                            if downloadedCount > 0 {
-                                Menu {
-                                    Button(role: .destructive) {
-                                        showingDeleteMangaDownloadsAlert = true
-                                    } label: {
-                                        Label("清空本漫离线缓存", systemImage: "trash")
-                                    }
-                                } label: {
-                                    Image(systemName: "ellipsis.circle")
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-
+                    if !isLocalManga {
+                        if activeCount > 0 {
                             Button {
-                                guard let adapter = store.adapter(for: currentManga.sourceID) else { return }
-                                downloadManager.enqueueBatch(
-                                    manga: currentManga,
-                                    chapters: chapters,
-                                    adapter: adapter
-                                )
+                                downloadManager.cancelDownloads(for: mangaKey)
                             } label: {
-                                Label("缓存全部", systemImage: "arrow.down.circle")
+                                Label("取消缓存 (\(activeCount))", systemImage: "stop.circle.fill")
                                     .font(.caption.weight(.semibold))
-                                    .foregroundStyle(Color.accentColor)
+                                    .foregroundStyle(.orange)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 5)
-                                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+                                    .background(Color.orange.opacity(0.14), in: Capsule())
                             }
                             .buttonStyle(.plain)
+                        } else if allDownloaded {
+                            Menu {
+                                Button(role: .destructive) {
+                                    showingDeleteMangaDownloadsAlert = true
+                                } label: {
+                                    Label("清空本漫离线缓存", systemImage: "trash")
+                                }
+                            } label: {
+                                Label("已全本缓存", systemImage: "checkmark.circle.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.green)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(Color.green.opacity(0.14), in: Capsule())
+                            }
+                        } else if !isOfflineFallback {
+                            HStack(spacing: 6) {
+                                if downloadedCount > 0 {
+                                    Menu {
+                                        Button(role: .destructive) {
+                                            showingDeleteMangaDownloadsAlert = true
+                                        } label: {
+                                            Label("清空本漫离线缓存", systemImage: "trash")
+                                        }
+                                    } label: {
+                                        Image(systemName: "ellipsis.circle")
+                                            .font(.subheadline)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+
+                                Button {
+                                    guard let adapter = store.adapter(for: currentManga.sourceID) else { return }
+                                    downloadManager.enqueueBatch(
+                                        manga: currentManga,
+                                        chapters: chapters,
+                                        adapter: adapter
+                                    )
+                                } label: {
+                                    Label("缓存全部", systemImage: "arrow.down.circle")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(Color.accentColor)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
                     }
                 }
@@ -509,11 +521,13 @@ public struct MangaDetailView: View {
                             }
                             .buttonStyle(.plain)
 
-                            chapterDownloadActionButton(
-                                chapter: chapter,
-                                isDownloaded: isDownloaded,
-                                activeTask: activeTask
-                            )
+                            if !isLocalManga {
+                                chapterDownloadActionButton(
+                                    chapter: chapter,
+                                    isDownloaded: isDownloaded,
+                                    activeTask: activeTask
+                                )
+                            }
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 11)

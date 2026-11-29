@@ -140,7 +140,7 @@ public struct DoublePageSpreadReaderView: UIViewControllerRepresentable {
     @Binding public var currentPageIndex: Int
     public var externalJumpNonce: Int = 0
     public let onSingleTap: () -> Void
-    public var onTapLocation: ((CGFloat, Bool) -> Void)? = nil
+    public var onTapLocation: ((CGPoint, Bool) -> Void)? = nil
     public let onStatusUpdate: (String) -> Void
     public var onImageLoaded: ((MangaPage, UIImage) -> Void)? = nil
     public var onPageReady: ((Int) -> Void)? = nil
@@ -166,7 +166,7 @@ public struct DoublePageSpreadReaderView: UIViewControllerRepresentable {
         currentPageIndex: Binding<Int>,
         externalJumpNonce: Int = 0,
         onSingleTap: @escaping () -> Void,
-        onTapLocation: ((CGFloat, Bool) -> Void)? = nil,
+        onTapLocation: ((CGPoint, Bool) -> Void)? = nil,
         onStatusUpdate: @escaping (String) -> Void,
         onImageLoaded: ((MangaPage, UIImage) -> Void)? = nil,
         onPageReady: ((Int) -> Void)? = nil
@@ -217,11 +217,13 @@ public struct DoublePageSpreadReaderView: UIViewControllerRepresentable {
         }
 
         let targetSpreadIndex = ReaderSpreadBuilder.spreadIndex(containingPage: currentPageIndex, in: spreads)
-        let shouldAnimate = isExternalJump ? false : (turningEffect != .instant)
+        let isInstantMode = (turningEffect == .instant)
+        let shouldAnimate = isExternalJump ? false : !isInstantMode
 
         uiViewController.applyConfiguration(
             spreads: spreads,
             isRightToLeft: isRightToLeft,
+            isInstantMode: isInstantMode,
             targetSpreadIndex: targetSpreadIndex,
             animated: shouldAnimate,
             forceImmediate: isExternalJump
@@ -283,18 +285,15 @@ public struct DoublePageSpreadReaderView: UIViewControllerRepresentable {
                 onSingleTap: { [weak self] in
                     self?.parent.onSingleTap()
                 },
-                onTapLocation: { [weak self] normalizedX, isZoomed in
+                onTapLocation: { [weak self] normalizedPoint, isZoomed in
                     if let handler = self?.parent.onTapLocation {
-                        handler(normalizedX, isZoomed)
+                        handler(normalizedPoint, isZoomed)
                     } else {
                         self?.parent.onSingleTap()
                     }
                 },
-                onZoomChanged: { [weak collectionView] scale in
-                    let shouldScroll = scale <= 1.01
-                    if collectionView?.isScrollEnabled != shouldScroll {
-                        collectionView?.isScrollEnabled = shouldScroll
-                    }
+                onZoomChanged: { [weak self] scale in
+                    self?.viewController?.setSpreadZoomed(scale > 1.01, spreadID: spread.id)
                 },
                 onStatusUpdate: { [weak self] text in
                     self?.parent.onStatusUpdate(text)
@@ -337,6 +336,9 @@ public struct DoublePageSpreadReaderView: UIViewControllerRepresentable {
 
             let previousSpread = vc.currentSpreadIndex
             vc.currentSpreadIndex = resolved
+            if previousSpread != resolved {
+                vc.resetZoomLockForSpreadChange()
+            }
             let spread = parent.spreads[resolved]
 
             if !spread.contains(pageIndex: parent.currentPageIndex) {
@@ -359,7 +361,7 @@ public struct DoublePageSpreadReaderView: UIViewControllerRepresentable {
 
 // MARK: - DoublePageSpreadViewController
 
-public final class DoublePageSpreadViewController: UIViewController {
+public final class DoublePageSpreadViewController: UIViewController, UIGestureRecognizerDelegate {
     private let coordinator: DoublePageSpreadReaderView.Coordinator
     private let layout = UICollectionViewFlowLayout()
     private var collectionView: UICollectionView!
@@ -368,10 +370,15 @@ public final class DoublePageSpreadViewController: UIViewController {
     private var currentRTL: Bool = false
     private var lastLayoutSize: CGSize = .zero
     private var hasPerformedInitialScroll = false
+    private var isInstantMode: Bool
+    private var isCurrentSpreadZoomed = false
+    private var instantPanGesture: UIPanGestureRecognizer!
+    private var hasTriggeredInstantStep = false
     var currentSpreadIndex: Int = 0
 
     init(coordinator: DoublePageSpreadReaderView.Coordinator) {
         self.coordinator = coordinator
+        self.isInstantMode = (coordinator.parent.turningEffect == .instant)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -402,6 +409,113 @@ public final class DoublePageSpreadViewController: UIViewController {
             forCellWithReuseIdentifier: DoublePageSpreadCollectionCell.reuseID
         )
         view.addSubview(collectionView)
+
+        instantPanGesture = UIPanGestureRecognizer(target: self, action: #selector(handleInstantPan(_:)))
+        instantPanGesture.maximumNumberOfTouches = 1
+        instantPanGesture.cancelsTouchesInView = true
+        instantPanGesture.delegate = self
+        view.addGestureRecognizer(instantPanGesture)
+
+        syncScrollAndGestureState()
+    }
+
+    func setSpreadZoomed(_ isZoomed: Bool, spreadID: String) {
+        guard currentSpreadIDs.indices.contains(currentSpreadIndex),
+              currentSpreadIDs[currentSpreadIndex] == spreadID else {
+            return
+        }
+        if isCurrentSpreadZoomed != isZoomed {
+            isCurrentSpreadZoomed = isZoomed
+            syncScrollAndGestureState()
+        }
+    }
+
+    func resetZoomLockForSpreadChange() {
+        isCurrentSpreadZoomed = false
+        syncScrollAndGestureState()
+    }
+
+    private func syncScrollAndGestureState() {
+        guard isViewLoaded else { return }
+        if isInstantMode {
+            if collectionView.isScrollEnabled {
+                collectionView.isScrollEnabled = false
+            }
+            let allowInstantPan = !isCurrentSpreadZoomed
+            if instantPanGesture.isEnabled != allowInstantPan {
+                instantPanGesture.isEnabled = allowInstantPan
+            }
+        } else {
+            if instantPanGesture.isEnabled {
+                instantPanGesture.isEnabled = false
+            }
+            let shouldScroll = !isCurrentSpreadZoomed
+            if collectionView.isScrollEnabled != shouldScroll {
+                collectionView.isScrollEnabled = shouldScroll
+            }
+        }
+    }
+
+    public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === instantPanGesture else { return true }
+        guard isInstantMode, !isCurrentSpreadZoomed, currentSpreadIDs.count > 1 else {
+            return false
+        }
+        let velocity = instantPanGesture.velocity(in: view)
+        return abs(velocity.x) > abs(velocity.y) * 1.15
+    }
+
+    @objc private func handleInstantPan(_ gesture: UIPanGestureRecognizer) {
+        guard isInstantMode, !isCurrentSpreadZoomed else { return }
+
+        let translationX = gesture.translation(in: view).x
+        let velocityX = gesture.velocity(in: view).x
+
+        switch gesture.state {
+        case .began:
+            hasTriggeredInstantStep = false
+
+        case .changed:
+            guard !hasTriggeredInstantStep else { return }
+            if abs(translationX) >= 42.0 {
+                let wantsNext = currentRTL ? (translationX > 0) : (translationX < 0)
+                hasTriggeredInstantStep = true
+                commitInstantSpreadStep(wantsNext: wantsNext)
+            }
+
+        case .ended:
+            guard !hasTriggeredInstantStep else {
+                hasTriggeredInstantStep = false
+                return
+            }
+            if abs(translationX) >= 18.0 && abs(velocityX) >= 300.0 {
+                let wantsNext = currentRTL ? (translationX > 0) : (translationX < 0)
+                commitInstantSpreadStep(wantsNext: wantsNext)
+            }
+            hasTriggeredInstantStep = false
+
+        case .cancelled, .failed:
+            hasTriggeredInstantStep = false
+
+        default:
+            break
+        }
+    }
+
+    private func commitInstantSpreadStep(wantsNext: Bool) {
+        let targetIndex = wantsNext ? (currentSpreadIndex + 1) : (currentSpreadIndex - 1)
+        guard coordinator.parent.spreads.indices.contains(targetIndex) else { return }
+
+        isCurrentSpreadZoomed = false
+        currentSpreadIndex = targetIndex
+        scrollToSpread(targetIndex, animated: false)
+        syncScrollAndGestureState()
+
+        let spread = coordinator.parent.spreads[targetIndex]
+        if !spread.contains(pageIndex: coordinator.parent.currentPageIndex) {
+            coordinator.parent.currentPageIndex = spread.primaryPage.index
+        }
+        coordinator.playPageFeedback()
     }
 
     public override func viewDidLayoutSubviews() {
@@ -435,10 +549,14 @@ public final class DoublePageSpreadViewController: UIViewController {
     func applyConfiguration(
         spreads: [ReaderPageSpread],
         isRightToLeft: Bool,
+        isInstantMode: Bool,
         targetSpreadIndex: Int,
         animated: Bool,
         forceImmediate: Bool
     ) {
+        self.isInstantMode = isInstantMode
+        syncScrollAndGestureState()
+
         let newIDs = spreads.map(\.id)
         let dataChanged = (newIDs != currentSpreadIDs)
         let rtlChanged = (isRightToLeft != currentRTL)
@@ -451,11 +569,13 @@ public final class DoublePageSpreadViewController: UIViewController {
 
         if dataChanged || rtlChanged {
             currentSpreadIDs = newIDs
+            isCurrentSpreadZoomed = false
             currentSpreadIndex = min(max(0, targetSpreadIndex), max(spreads.count - 1, 0))
             collectionView.reloadData()
             collectionView.layoutIfNeeded()
             scrollToSpread(currentSpreadIndex, animated: false)
             hasPerformedInitialScroll = true
+            syncScrollAndGestureState()
             return
         }
 
@@ -463,17 +583,21 @@ public final class DoublePageSpreadViewController: UIViewController {
         let clampedTarget = min(max(0, targetSpreadIndex), spreads.count - 1)
 
         if !hasPerformedInitialScroll {
+            isCurrentSpreadZoomed = false
             currentSpreadIndex = clampedTarget
             scrollToSpread(clampedTarget, animated: false)
             hasPerformedInitialScroll = true
+            syncScrollAndGestureState()
             return
         }
 
         if clampedTarget != currentSpreadIndex {
             let shouldAnimate = !forceImmediate && animated && !collectionView.isDragging && !collectionView.isDecelerating
+            isCurrentSpreadZoomed = false
             currentSpreadIndex = clampedTarget
             scrollToSpread(clampedTarget, animated: shouldAnimate)
-            if shouldAnimate {
+            syncScrollAndGestureState()
+            if !forceImmediate {
                 coordinator.playPageFeedback()
             }
         }
@@ -549,7 +673,7 @@ private final class DoublePageSpreadCollectionCell: UICollectionViewCell {
         textureTarget: ReaderTextureTarget,
         imageOnlyBackdrop: ReaderImageOnlyBackdrop,
         onSingleTap: @escaping () -> Void,
-        onTapLocation: ((CGFloat, Bool) -> Void)?,
+        onTapLocation: ((CGPoint, Bool) -> Void)?,
         onZoomChanged: @escaping (CGFloat) -> Void,
         onStatusUpdate: @escaping (String) -> Void,
         onImageLoaded: ((MangaPage, UIImage) -> Void)?,
@@ -620,7 +744,7 @@ private struct DoublePageSpreadCellView: View {
     let textureTarget: ReaderTextureTarget
     let imageOnlyBackdrop: ReaderImageOnlyBackdrop
     let onSingleTap: () -> Void
-    let onTapLocation: ((CGFloat, Bool) -> Void)?
+    let onTapLocation: ((CGPoint, Bool) -> Void)?
     let onZoomChanged: (CGFloat) -> Void
     let onStatusUpdate: (String) -> Void
     let onImageLoaded: ((MangaPage, UIImage) -> Void)?
@@ -821,13 +945,13 @@ private struct DoublePageCenterSpineShadow: View {
 /// 支持整幅双页 1x~4x 缩放、双击聚焦缩放与单击坐标透传的原生 UIScrollView 包装器
 private struct DoublePageZoomScrollContainer<Content: View>: UIViewRepresentable {
     let onSingleTap: () -> Void
-    let onTapLocation: ((CGFloat, Bool) -> Void)?
+    let onTapLocation: ((CGPoint, Bool) -> Void)?
     let onZoomChanged: (CGFloat) -> Void
     let content: Content
 
     init(
         onSingleTap: @escaping () -> Void,
-        onTapLocation: ((CGFloat, Bool) -> Void)?,
+        onTapLocation: ((CGPoint, Bool) -> Void)?,
         onZoomChanged: @escaping (CGFloat) -> Void,
         @ViewBuilder content: () -> Content
     ) {
@@ -850,7 +974,7 @@ private struct DoublePageZoomScrollContainer<Content: View>: UIViewRepresentable
         scrollView.delegate = context.coordinator
         scrollView.minimumZoomScale = 1.0
         scrollView.maximumZoomScale = 4.0
-        scrollView.bouncesZoom = true
+        scrollView.bouncesZoom = false
         scrollView.showsHorizontalScrollIndicator = false
         scrollView.showsVerticalScrollIndicator = false
         scrollView.backgroundColor = .clear
@@ -905,12 +1029,12 @@ private struct DoublePageZoomScrollContainer<Content: View>: UIViewRepresentable
         weak var scrollView: UIScrollView?
         var hostController: UIHostingController<Content>?
         var onSingleTap: () -> Void
-        var onTapLocation: ((CGFloat, Bool) -> Void)?
+        var onTapLocation: ((CGPoint, Bool) -> Void)?
         var onZoomChanged: (CGFloat) -> Void
 
         init(
             onSingleTap: @escaping () -> Void,
-            onTapLocation: ((CGFloat, Bool) -> Void)?,
+            onTapLocation: ((CGPoint, Bool) -> Void)?,
             onZoomChanged: @escaping (CGFloat) -> Void
         ) {
             self.onSingleTap = onSingleTap
@@ -935,11 +1059,14 @@ private struct DoublePageZoomScrollContainer<Content: View>: UIViewRepresentable
 
         @objc func handleSingleTap(_ gesture: UITapGestureRecognizer) {
             if let onTapLocation {
-                let width = max(scrollView?.bounds.width ?? UIScreen.main.bounds.width, 1)
-                let locX = gesture.location(in: scrollView).x
-                let normalizedX = min(max(locX / width, 0), 1)
+                let bounds = scrollView?.bounds ?? UIScreen.main.bounds
+                let width = max(bounds.width, 1)
+                let height = max(bounds.height, 1)
+                let loc = gesture.location(in: scrollView)
+                let normalizedX = min(max((loc.x - bounds.origin.x) / width, 0), 1)
+                let normalizedY = min(max((loc.y - bounds.origin.y) / height, 0), 1)
                 let isZoomed = (scrollView?.zoomScale ?? 1.0) > 1.05
-                onTapLocation(normalizedX, isZoomed)
+                onTapLocation(CGPoint(x: normalizedX, y: normalizedY), isZoomed)
             } else {
                 onSingleTap()
             }

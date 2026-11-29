@@ -16,6 +16,7 @@ public struct StablePageCurlReaderView: UIViewControllerRepresentable {
     public let filterConfig: ImageFilterConfig
     public let isCompareMode: Bool
     public let isRightToLeft: Bool
+    public let isVertical: Bool
     public let soundEnabled: Bool
     public let showSpineShadow: Bool
     public let background: ReaderBackground
@@ -29,7 +30,7 @@ public struct StablePageCurlReaderView: UIViewControllerRepresentable {
     @Binding public var currentPageIndex: Int
     public var externalJumpNonce: Int = 0
     public let onSingleTap: () -> Void
-    public var onTapLocation: ((CGFloat, Bool) -> Void)? = nil
+    public var onTapLocation: ((CGPoint, Bool) -> Void)? = nil
     public let onStatusUpdate: (String) -> Void
     public var onImageLoaded: ((UIImage) -> Void)? = nil
     public var onPageReady: ((Int) -> Void)? = nil
@@ -42,6 +43,7 @@ public struct StablePageCurlReaderView: UIViewControllerRepresentable {
         filterConfig: ImageFilterConfig = ImageFilterConfig.defaultConfig(),
         isCompareMode: Bool,
         isRightToLeft: Bool,
+        isVertical: Bool = false,
         soundEnabled: Bool,
         showSpineShadow: Bool,
         background: ReaderBackground = .followSystem,
@@ -55,7 +57,7 @@ public struct StablePageCurlReaderView: UIViewControllerRepresentable {
         currentPageIndex: Binding<Int>,
         externalJumpNonce: Int = 0,
         onSingleTap: @escaping () -> Void,
-        onTapLocation: ((CGFloat, Bool) -> Void)? = nil,
+        onTapLocation: ((CGPoint, Bool) -> Void)? = nil,
         onStatusUpdate: @escaping (String) -> Void,
         onImageLoaded: ((UIImage) -> Void)? = nil,
         onPageReady: ((Int) -> Void)? = nil
@@ -67,6 +69,7 @@ public struct StablePageCurlReaderView: UIViewControllerRepresentable {
         self.filterConfig = filterConfig
         self.isCompareMode = isCompareMode
         self.isRightToLeft = isRightToLeft
+        self.isVertical = isVertical
         self.soundEnabled = soundEnabled
         self.showSpineShadow = showSpineShadow
         self.background = background
@@ -96,7 +99,7 @@ public struct StablePageCurlReaderView: UIViewControllerRepresentable {
         ]
         let pageVC = UIPageViewController(
             transitionStyle: .pageCurl,
-            navigationOrientation: .horizontal,
+            navigationOrientation: isVertical ? .vertical : .horizontal,
             options: options
         )
         pageVC.view.backgroundColor = (background == .immersive || background == .texture) ? .clear : .black
@@ -143,6 +146,7 @@ public struct StablePageCurlReaderView: UIViewControllerRepresentable {
                     filterConfig: filterConfig,
                     isCompareMode: isCompareMode,
                     isRightToLeft: isRightToLeft,
+                    isVerticalPaging: isVertical,
                     background: background,
                     texture: texture,
                     textureOpacity: textureOpacity,
@@ -209,8 +213,9 @@ public struct StablePageCurlReaderView: UIViewControllerRepresentable {
             isTransitioning = true
             inFlightTargetIndex = targetIndex
 
-            // 日漫与常规漫方向映射：日漫向右翻回旧页（reverse），向左翻看新页（forward）
-            let movingForward = parent.isRightToLeft ? (targetIndex < currentDisplayIndex) : (targetIndex > currentDisplayIndex)
+            // 方向映射：垂直模式向上翻看新页（forward）、向下翻回旧页（reverse）；水平日漫反之
+            let effectiveRTL = !parent.isVertical && parent.isRightToLeft
+            let movingForward = effectiveRTL ? (targetIndex < currentDisplayIndex) : (targetIndex > currentDisplayIndex)
             let direction: UIPageViewController.NavigationDirection = movingForward ? .forward : .reverse
 
             if animated {
@@ -240,8 +245,9 @@ public struct StablePageCurlReaderView: UIViewControllerRepresentable {
             viewControllerBefore viewController: UIViewController
         ) -> UIViewController? {
             guard let current = viewController as? ComicPageHostingController else { return nil }
-            // 日漫：向左滑动取下一页；常规：向左滑动取上一页
-            let targetIndex = parent.isRightToLeft ? (current.pageIndex + 1) : (current.pageIndex - 1)
+            // 垂直模式：向下拖取上一页；水平日漫：向右拖取下一页；水平常规：向右拖取上一页
+            let effectiveRTL = !parent.isVertical && parent.isRightToLeft
+            let targetIndex = effectiveRTL ? (current.pageIndex + 1) : (current.pageIndex - 1)
             return createViewController(for: targetIndex)
         }
 
@@ -250,8 +256,9 @@ public struct StablePageCurlReaderView: UIViewControllerRepresentable {
             viewControllerAfter viewController: UIViewController
         ) -> UIViewController? {
             guard let current = viewController as? ComicPageHostingController else { return nil }
-            // 日漫：向右滑动取上一页；常规：向右滑动取下一页
-            let targetIndex = parent.isRightToLeft ? (current.pageIndex - 1) : (current.pageIndex + 1)
+            // 垂直模式：向上拖取下一页；水平日漫：向左拖取上一页；水平常规：向左拖取下一页
+            let effectiveRTL = !parent.isVertical && parent.isRightToLeft
+            let targetIndex = effectiveRTL ? (current.pageIndex - 1) : (current.pageIndex + 1)
             return createViewController(for: targetIndex)
         }
 
@@ -300,6 +307,7 @@ public struct StablePageCurlReaderView: UIViewControllerRepresentable {
                 isCompareMode: parent.isCompareMode,
                 showSpineShadow: parent.showSpineShadow,
                 isRightToLeft: parent.isRightToLeft,
+                isVerticalPaging: parent.isVertical,
                 background: parent.background,
                 texture: parent.texture,
                 textureOpacity: parent.textureOpacity,
@@ -311,9 +319,9 @@ public struct StablePageCurlReaderView: UIViewControllerRepresentable {
                 onSingleTap: { [weak self] in
                     self?.parent.onSingleTap()
                 },
-                onTapLocation: { [weak self] normalizedX, isZoomed in
+                onTapLocation: { [weak self] normalizedPoint, isZoomed in
                     if let handler = self?.parent.onTapLocation {
-                        handler(normalizedX, isZoomed)
+                        handler(normalizedPoint, isZoomed)
                     } else {
                         self?.parent.onSingleTap()
                     }

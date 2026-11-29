@@ -1,6 +1,24 @@
+import Foundation
 import SwiftUI
 
 // MARK: - 跨版本导航与兼容组件（iOS 15 ~ iOS 26 统一单分支构建）
+
+/// 判断当前运行环境是否启用了 iOS 26 原生 Liquid Glass 视觉体系
+/// - Xcode 16 / iOS 15 兼容包（含 UIDesignRequiresCompatibility = true）返回 false，保持经典 iOS 15~18 样式
+/// - Xcode 26 构建且运行于 iOS 26+（未开启兼容模式）返回 true，启用新版 Liquid Glass 样式
+public enum AppDesignStyle {
+    public static var usesLiquidGlass: Bool {
+        if Bundle.main.object(forInfoDictionaryKey: "UIDesignRequiresCompatibility") as? Bool == true {
+            return false
+        }
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            return true
+        }
+        #endif
+        return false
+    }
+}
 
 /// 跨版本导航栈容器：iOS 16+ / iOS 26 使用原生 NavigationStack，iOS 15 自动降级为 NavigationView(.stack)
 public struct CompatNavigationContainer<Content: View>: View {

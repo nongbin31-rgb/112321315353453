@@ -20,15 +20,145 @@ public final class ComicPageSlot: ObservableObject {
 
     public init() {}
 
-    public func loadAndProcess(
+    /// 同步零 IO 内存预热构造：若目标页原图 / 超分图 / 滤镜图已在内存缓存中，
+    /// 首帧直接呈现最终画面，彻底跳过 ProgressView 占位与动画中途二次建树。
+    public init(
         page: MangaPage,
         config: ImageUpscalerConfig,
         isEnabled: Bool,
-        transitionAfterUpscaled: Bool,
         filterConfig: ImageFilterConfig = ImageFilterConfig.defaultConfig()
-    ) async {
-        // 页面切换（例如 UICollectionViewCell 复用）时，必须清空上一页缓存的图片与状态
+    ) {
+        primeFromMemoryCacheIfAvailable(
+            page: page,
+            config: config,
+            isEnabled: isEnabled,
+            filterConfig: filterConfig
+        )
+    }
+
+    @discardableResult
+    public func primeFromMemoryCacheIfAvailable(
+        page: MangaPage,
+        config: ImageUpscalerConfig,
+        isEnabled: Bool,
+        filterConfig: ImageFilterConfig
+    ) -> Bool {
+        guard let memOriginal = OnlineImageLoader.shared.cachedMemoryImage(for: page.imageURL) else {
+            return false
+        }
+        let targetFilterSig = filterConfig.cacheSignature
+        let origSize = Self.pixelSize(of: memOriginal)
+
+        if !isEnabled {
+            let filterKey = ImageFilterPipeline.cacheKey(
+                pageURL: page.imageURL,
+                upscalerConfig: nil,
+                isUpscaled: false
+            )
+            let fastDisplay = filterConfig.hasActiveFilters
+                ? ImageFilterPipeline.shared.cachedImage(cacheKey: filterKey, config: filterConfig)
+                : memOriginal
+            guard let fastDisplay else { return false }
+
+            self.loadedPageID = page.id
+            self.originalImage = memOriginal
+            self.processed = ProcessedPageImage(
+                image: memOriginal,
+                originalSize: origSize,
+                outputSize: origSize,
+                elapsedMs: 0,
+                appliedModel: nil
+            )
+            self.lastIsEnabled = false
+            self.lastAppliedConfig = nil
+            self.lastAppliedFilterSignature = targetFilterSig
+            self.errorMessage = nil
+            self.isLoading = false
+            self.isUpscaling = false
+            self.upscaleProgress = ""
+            self.displayImage = fastDisplay
+            return true
+        }
+
+        if let memUpscaled = PageUpscalerPipeline.shared.cachedImage(
+            pageKey: page.imageURL,
+            config: config
+        ) {
+            let filterKey = ImageFilterPipeline.cacheKey(
+                pageURL: page.imageURL,
+                upscalerConfig: config,
+                isUpscaled: true
+            )
+            let fastDisplay = filterConfig.hasActiveFilters
+                ? ImageFilterPipeline.shared.cachedImage(cacheKey: filterKey, config: filterConfig)
+                : memUpscaled
+            if let fastDisplay {
+                self.loadedPageID = page.id
+                self.originalImage = memOriginal
+                self.processed = ProcessedPageImage(
+                    image: memUpscaled,
+                    originalSize: origSize,
+                    outputSize: Self.pixelSize(of: memUpscaled),
+                    elapsedMs: 0,
+                    appliedModel: config.model,
+                    notice: "命中缓存"
+                )
+                self.lastIsEnabled = true
+                self.lastAppliedConfig = config
+                self.lastAppliedFilterSignature = targetFilterSig
+                self.errorMessage = nil
+                self.isLoading = false
+                self.isUpscaling = false
+                self.upscaleProgress = ""
+                self.displayImage = fastDisplay
+                return true
+            }
+        }
+
+        // 即使超分结果尚未完成，若原图 + 基准滤镜已就绪，首帧也可直出底图避免先闪转圈再建图
+        let rawFilterKey = ImageFilterPipeline.cacheKey(
+            pageURL: page.imageURL,
+            upscalerConfig: nil,
+            isUpscaled: false
+        )
+        let baselineDisplay = filterConfig.hasActiveFilters
+            ? ImageFilterPipeline.shared.cachedImage(cacheKey: rawFilterKey, config: filterConfig)
+            : memOriginal
+        if let baselineDisplay {
+            self.loadedPageID = page.id
+            self.originalImage = memOriginal
+            self.processed = nil
+            self.lastIsEnabled = nil
+            self.lastAppliedConfig = nil
+            self.lastAppliedFilterSignature = nil
+            self.errorMessage = nil
+            self.isLoading = false
+            self.isUpscaling = false
+            self.upscaleProgress = ""
+            self.displayImage = baselineDisplay
+        }
+        return false
+    }
+
+    /// 专供 UICollectionViewCell 原地复用切换页面时同步调用：
+    /// 命中内存缓存则 0ms 原子换图，未命中则立刻清空旧图避免闪现上一页残留画面。
+    public func prepareForPageSwitch(
+        page: MangaPage,
+        config: ImageUpscalerConfig,
+        isEnabled: Bool,
+        filterConfig: ImageFilterConfig
+    ) {
+        guard loadedPageID != page.id else { return }
+        if primeFromMemoryCacheIfAvailable(
+            page: page,
+            config: config,
+            isEnabled: isEnabled,
+            filterConfig: filterConfig
+        ) {
+            return
+        }
         if loadedPageID != page.id {
+            loadGeneration &+= 1
             loadedPageID = page.id
             originalImage = nil
             processed = nil
@@ -40,6 +170,40 @@ public final class ComicPageSlot: ObservableObject {
             lastAppliedConfig = nil
             lastIsEnabled = nil
             lastAppliedFilterSignature = nil
+        }
+    }
+
+    public func loadAndProcess(
+        page: MangaPage,
+        config: ImageUpscalerConfig,
+        isEnabled: Bool,
+        transitionAfterUpscaled: Bool,
+        filterConfig: ImageFilterConfig = ImageFilterConfig.defaultConfig()
+    ) async {
+        // 页面切换（例如 UICollectionViewCell 复用）时：先尝试从内存缓存原子切换避免闪烁，未命中再清空旧图
+        if loadedPageID != page.id {
+            if primeFromMemoryCacheIfAvailable(
+                page: page,
+                config: config,
+                isEnabled: isEnabled,
+                filterConfig: filterConfig
+            ) {
+                loadGeneration &+= 1
+                return
+            }
+            if loadedPageID != page.id {
+                loadedPageID = page.id
+                originalImage = nil
+                processed = nil
+                displayImage = nil
+                errorMessage = nil
+                isLoading = true
+                isUpscaling = false
+                upscaleProgress = ""
+                lastAppliedConfig = nil
+                lastIsEnabled = nil
+                lastAppliedFilterSignature = nil
+            }
         } else {
             errorMessage = nil
         }
@@ -359,6 +523,7 @@ public struct ComicPageCellView: View {
     public let isCompareMode: Bool
     public let showSpineShadow: Bool
     public let isRightToLeft: Bool
+    public let isVerticalPaging: Bool
     public let background: ReaderBackground
     public let texture: ReaderTextureType
     public let textureOpacity: Double
@@ -369,14 +534,13 @@ public struct ComicPageCellView: View {
     public let showDividingLine: Bool
     public let filterConfig: ImageFilterConfig
     public let onSingleTap: () -> Void
-    public let onTapLocation: ((CGFloat, Bool) -> Void)?
+    public let onTapLocation: ((CGPoint, Bool) -> Void)?
     public let onStatusUpdate: (String) -> Void
     public var onZoomChanged: ((CGFloat) -> Void)? = nil
     public var onImageLoaded: ((UIImage) -> Void)? = nil
     public var onPageReady: ((Int) -> Void)? = nil
 
-    @StateObject private var slot = ComicPageSlot()
-    @ObservedObject private var translationManager = MangaTranslationManager.shared
+    @StateObject private var slot: ComicPageSlot
 
     public init(
         page: MangaPage,
@@ -387,6 +551,7 @@ public struct ComicPageCellView: View {
         isCompareMode: Bool = false,
         showSpineShadow: Bool = false,
         isRightToLeft: Bool = false,
+        isVerticalPaging: Bool = false,
         background: ReaderBackground = .followSystem,
         texture: ReaderTextureType = .classic,
         textureOpacity: Double = 0.4,
@@ -396,7 +561,7 @@ public struct ComicPageCellView: View {
         imageOnlyBackdrop: ReaderImageOnlyBackdrop = .paperTint,
         showDividingLine: Bool = true,
         onSingleTap: @escaping () -> Void,
-        onTapLocation: ((CGFloat, Bool) -> Void)? = nil,
+        onTapLocation: ((CGPoint, Bool) -> Void)? = nil,
         onStatusUpdate: @escaping (String) -> Void,
         onZoomChanged: ((CGFloat) -> Void)? = nil,
         onImageLoaded: ((UIImage) -> Void)? = nil,
@@ -410,6 +575,128 @@ public struct ComicPageCellView: View {
         self.isCompareMode = isCompareMode
         self.showSpineShadow = showSpineShadow
         self.isRightToLeft = isRightToLeft
+        self.isVerticalPaging = isVerticalPaging
+        self.background = background
+        self.texture = texture
+        self.textureOpacity = textureOpacity
+        self.textureTintOpacity = textureTintOpacity
+        self.textureGrainDensity = textureGrainDensity
+        self.textureTarget = textureTarget
+        self.imageOnlyBackdrop = imageOnlyBackdrop
+        self.showDividingLine = showDividingLine
+        self.onSingleTap = onSingleTap
+        self.onTapLocation = onTapLocation
+        self.onStatusUpdate = onStatusUpdate
+        self.onZoomChanged = onZoomChanged
+        self.onImageLoaded = onImageLoaded
+        self.onPageReady = onPageReady
+        _slot = StateObject(
+            wrappedValue: ComicPageSlot(
+                page: page,
+                config: config,
+                isEnabled: isEnabled,
+                filterConfig: filterConfig
+            )
+        )
+    }
+
+    public var body: some View {
+        ComicPageSlotContentView(
+            slot: slot,
+            page: page,
+            config: config,
+            isEnabled: isEnabled,
+            transitionAfterUpscaled: transitionAfterUpscaled,
+            filterConfig: filterConfig,
+            isCompareMode: isCompareMode,
+            showSpineShadow: showSpineShadow,
+            isRightToLeft: isRightToLeft,
+            isVerticalPaging: isVerticalPaging,
+            background: background,
+            texture: texture,
+            textureOpacity: textureOpacity,
+            textureTintOpacity: textureTintOpacity,
+            textureGrainDensity: textureGrainDensity,
+            textureTarget: textureTarget,
+            imageOnlyBackdrop: imageOnlyBackdrop,
+            showDividingLine: showDividingLine,
+            onSingleTap: onSingleTap,
+            onTapLocation: onTapLocation,
+            onStatusUpdate: onStatusUpdate,
+            onZoomChanged: onZoomChanged,
+            onImageLoaded: onImageLoaded,
+            onPageReady: onPageReady
+        )
+    }
+}
+
+/// 可原地复用的单页漫画呈现内核（由外部传入 ComicPageSlot，供 UICollectionViewCell 复用时免重建整棵视图树）
+struct ComicPageSlotContentView: View {
+    @ObservedObject var slot: ComicPageSlot
+    let page: MangaPage
+    let config: ImageUpscalerConfig
+    let isEnabled: Bool
+    let transitionAfterUpscaled: Bool
+    let filterConfig: ImageFilterConfig
+    let isCompareMode: Bool
+    let showSpineShadow: Bool
+    let isRightToLeft: Bool
+    let isVerticalPaging: Bool
+    let background: ReaderBackground
+    let texture: ReaderTextureType
+    let textureOpacity: Double
+    let textureTintOpacity: Double
+    let textureGrainDensity: Double
+    let textureTarget: ReaderTextureTarget
+    let imageOnlyBackdrop: ReaderImageOnlyBackdrop
+    let showDividingLine: Bool
+    let onSingleTap: () -> Void
+    let onTapLocation: ((CGPoint, Bool) -> Void)?
+    let onStatusUpdate: (String) -> Void
+    var onZoomChanged: ((CGFloat) -> Void)? = nil
+    var onImageLoaded: ((UIImage) -> Void)? = nil
+    var onPageReady: ((Int) -> Void)? = nil
+
+    @ObservedObject private var translationManager = MangaTranslationManager.shared
+    @State private var asyncAmbientBlurImage: UIImage? = nil
+    @State private var asyncAmbientBlurKey: String = ""
+
+    init(
+        slot: ComicPageSlot,
+        page: MangaPage,
+        config: ImageUpscalerConfig,
+        isEnabled: Bool = false,
+        transitionAfterUpscaled: Bool = true,
+        filterConfig: ImageFilterConfig = ImageFilterConfig.defaultConfig(),
+        isCompareMode: Bool = false,
+        showSpineShadow: Bool = false,
+        isRightToLeft: Bool = false,
+        isVerticalPaging: Bool = false,
+        background: ReaderBackground = .followSystem,
+        texture: ReaderTextureType = .classic,
+        textureOpacity: Double = 0.4,
+        textureTintOpacity: Double = 1.0,
+        textureGrainDensity: Double = 1.0,
+        textureTarget: ReaderTextureTarget = .both,
+        imageOnlyBackdrop: ReaderImageOnlyBackdrop = .paperTint,
+        showDividingLine: Bool = true,
+        onSingleTap: @escaping () -> Void,
+        onTapLocation: ((CGPoint, Bool) -> Void)? = nil,
+        onStatusUpdate: @escaping (String) -> Void,
+        onZoomChanged: ((CGFloat) -> Void)? = nil,
+        onImageLoaded: ((UIImage) -> Void)? = nil,
+        onPageReady: ((Int) -> Void)? = nil
+    ) {
+        self.slot = slot
+        self.page = page
+        self.config = config
+        self.isEnabled = isEnabled
+        self.transitionAfterUpscaled = transitionAfterUpscaled
+        self.filterConfig = filterConfig
+        self.isCompareMode = isCompareMode
+        self.showSpineShadow = showSpineShadow
+        self.isRightToLeft = isRightToLeft
+        self.isVerticalPaging = isVerticalPaging
         self.background = background
         self.texture = texture
         self.textureOpacity = textureOpacity
@@ -426,7 +713,11 @@ public struct ComicPageCellView: View {
         self.onPageReady = onPageReady
     }
 
-    public var body: some View {
+    private var needsImmersiveBackdrop: Bool {
+        background == .immersive || (background == .texture && textureTarget == .imageOnly && imageOnlyBackdrop == .immersive)
+    }
+
+    var body: some View {
         ZStack {
             // 每页自带完整不透明且铺满安全区的纸张背景与纹理（确保仿真卷页/层叠翻页时上下留白为真实实体纸面而非透明镂空）
             pageBackdropView
@@ -446,6 +737,7 @@ public struct ComicPageCellView: View {
                     )
                     ZoomableImageView(
                         image: renderedImg,
+                        resetToken: page.id,
                         texture: texture,
                         textureOpacity: textureOpacity,
                         textureTintOpacity: textureTintOpacity,
@@ -457,10 +749,10 @@ public struct ComicPageCellView: View {
                     )
                 }
 
-                // 书脊中缝立体渐变阴影（还原实体书装订处凹陷光影）
+                // 书脊中缝立体渐变阴影（还原实体书装订处凹陷光影；上下卷页贴合顶部装订线）
                 if showSpineShadow && !isCompareMode {
                     SpineShadowOverlayView(
-                        edge: isRightToLeft ? .trailing : .leading,
+                        edge: isVerticalPaging ? .top : (isRightToLeft ? .trailing : .leading),
                         showDividingLine: showDividingLine
                     )
                 }
@@ -518,6 +810,24 @@ public struct ComicPageCellView: View {
         .task(id: "\(page.id)::\(config.reloadKey)::\(isEnabled)::\(filterConfig.cacheSignature)") {
             await triggerLoad()
         }
+        .task(id: "\(page.imageURL)::\(needsImmersiveBackdrop)::\(slot.originalImage != nil || slot.displayImage != nil)") {
+            guard needsImmersiveBackdrop else { return }
+            let cacheKey = page.imageURL
+            if let cached = ReaderTextureCache.shared.cachedAmbientBlurImage(for: cacheKey) {
+                asyncAmbientBlurKey = cacheKey
+                asyncAmbientBlurImage = cached
+                return
+            }
+            guard let sourceImg = slot.originalImage ?? slot.displayImage else { return }
+            if let blurred = await ReaderTextureCache.shared.loadAmbientBlurImageAsync(
+                for: sourceImg,
+                cacheKey: cacheKey
+            ) {
+                guard !Task.isCancelled else { return }
+                asyncAmbientBlurKey = cacheKey
+                asyncAmbientBlurImage = blurred
+            }
+        }
         .onChange(of: slot.displayImage) { newImg in
             if let newImg {
                 onImageLoaded?(newImg)
@@ -530,7 +840,6 @@ public struct ComicPageCellView: View {
             pageBackdropContent(referenceSize: geo.size)
                 .frame(width: geo.size.width, height: geo.size.height)
                 .clipped()
-                .compositingGroup()
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
@@ -564,6 +873,7 @@ public struct ComicPageCellView: View {
                         )
                     }
                 }
+                .compositingGroup()
             }
         }
     }
@@ -595,10 +905,8 @@ public struct ComicPageCellView: View {
     }
 
     private func pageImmersiveBackdrop(referenceSize: CGSize) -> some View {
-        let sourceImg = slot.originalImage ?? slot.displayImage
-        let blurredImg = sourceImg.flatMap {
-            ReaderTextureCache.shared.ambientBlurImage(for: $0, cacheKey: page.imageURL)
-        }
+        let blurredImg = ReaderTextureCache.shared.cachedAmbientBlurImage(for: page.imageURL)
+            ?? (asyncAmbientBlurKey == page.imageURL ? asyncAmbientBlurImage : nil)
         return ZStack {
             Color.black
             if let blurredImg {

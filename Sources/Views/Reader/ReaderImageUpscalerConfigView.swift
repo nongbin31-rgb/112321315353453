@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// 画质增强配置与实时对比交互视图（ReaderImageUpscalerConfigView）
 public struct ReaderImageUpscalerConfigView: View {
@@ -18,9 +19,19 @@ public struct ReaderImageUpscalerConfigView: View {
     @State private var upscaledImage: UIImage? = nil
     @State private var upscaleError: String? = nil
     @State private var performanceResult: String? = nil
+    private enum PreviewDragMode {
+        case divider
+        case pan
+    }
+
     @State private var revealPercent: CGFloat = 0.5 // 0.0 ~ 1.0 分屏对比滑块位置
     @State private var zoomScale: CGFloat = 1.0
     @State private var lastZoomScale: CGFloat = 1.0
+    @State private var panOffset: CGSize = .zero
+    @State private var lastPanOffset: CGSize = .zero
+    @State private var activeDragMode: PreviewDragMode? = nil
+    @State private var dragStartDividerX: CGFloat = 0
+    @State private var isPinching: Bool = false
     @State private var showingAnime4KFAQ: Bool = false
     @State private var showingUpscalerFAQ: Bool = false
 
@@ -49,16 +60,38 @@ public struct ReaderImageUpscalerConfigView: View {
         self.imageForPreview = imageForPreview
     }
 
+    private func clampedPreviewOffset(
+        _ proposed: CGSize,
+        scale: CGFloat,
+        containerSize: CGSize
+    ) -> CGSize {
+        guard scale > 1.001, containerSize.width > 0, containerSize.height > 0, activeImage.size.width > 0 else {
+            return .zero
+        }
+        let fitted = ZoomableImageView.Coordinator.calculateImageAspectFitRect(
+            imageSize: activeImage.size,
+            bounds: CGRect(origin: .zero, size: containerSize)
+        ).size
+        let maxX = max(0, (fitted.width * scale - containerSize.width) / 2)
+        let maxY = max(0, (fitted.height * scale - containerSize.height) / 2)
+        return CGSize(
+            width: min(max(proposed.width, -maxX), maxX),
+            height: min(max(proposed.height, -maxY), maxY)
+        )
+    }
+
     public var body: some View {
         CompatNavigationContainer {
             ZStack {
                 Color.black.ignoresSafeArea()
 
-                // 1. 核心画面区：仅缩放画面本身，分屏对比滑动条固定于屏幕视口，放大后依然全屏顺滑可拖
+                // 1. 核心画面区：支持未放大全屏滑线、放大后热区滑线 + 单指平移画面 + 双击缩放复位
                 GeometryReader { geo in
                     let width = max(geo.size.width, 1)
                     let height = max(geo.size.height, 1)
                     let dividerX = max(16, min(width - 16, width * revealPercent))
+                    let effectiveOffset = clampedPreviewOffset(panOffset, scale: zoomScale, containerSize: geo.size)
+                    let isDraggingDivider = (activeDragMode == .divider)
 
                     ZStack {
                         // 底层：原图
@@ -67,6 +100,7 @@ public struct ReaderImageUpscalerConfigView: View {
                                 .resizable()
                                 .scaledToFit()
                                 .scaleEffect(zoomScale)
+                                .offset(effectiveOffset)
                                 .frame(width: width, height: height)
                                 .clipped()
                         } else {
@@ -78,12 +112,13 @@ public struct ReaderImageUpscalerConfigView: View {
                             }
                         }
 
-                        // 顶层：超分后图像（根据 dividerX 裁剪右侧对比区域）
+                        // 顶层：超分后图像（根据 dividerX 裁剪右侧对比区域，与原图共享缩放与偏移）
                         if let upscaled = upscaledImage {
                             Image(uiImage: upscaled)
                                 .resizable()
                                 .scaledToFit()
                                 .scaleEffect(zoomScale)
+                                .offset(effectiveOffset)
                                 .frame(width: width, height: height)
                                 .clipped()
                                 .clipShape(SplitRevealShape(splitX: dividerX))
@@ -91,7 +126,8 @@ public struct ReaderImageUpscalerConfigView: View {
                             // 分屏分割线与拖动手柄（独立于图片缩放层，始终贴合视口坐标）
                             SplitDividerView(
                                 xPos: dividerX,
-                                containerHeight: height
+                                containerHeight: height,
+                                isDragging: isDraggingDivider
                             )
                         }
 
@@ -114,25 +150,104 @@ public struct ReaderImageUpscalerConfigView: View {
                         }
                     }
                     .contentShape(Rectangle())
-                    .onTapGesture {
+                    .onTapGesture(count: 2) {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                            if zoomScale > 1.05 {
+                                zoomScale = 1.0
+                                lastZoomScale = 1.0
+                                panOffset = .zero
+                                lastPanOffset = .zero
+                            } else {
+                                zoomScale = 2.5
+                                lastZoomScale = 2.5
+                                panOffset = .zero
+                                lastPanOffset = .zero
+                            }
+                        }
+                    }
+                    .onTapGesture(count: 1) {
                         withAnimation(.easeInOut(duration: 0.25)) {
                             isConfigPanelHided.toggle()
                         }
                     }
                     .gesture(
-                        DragGesture(minimumDistance: 3)
+                        DragGesture(minimumDistance: 4)
                             .onChanged { val in
-                                guard upscaledImage != nil else { return }
-                                revealPercent = max(0.02, min(0.98, val.location.x / width))
+                                guard !isPinching else { return }
+                                if activeDragMode == nil {
+                                    let hasDivider = (upscaledImage != nil)
+                                    let startX = val.startLocation.x
+                                    let startY = val.startLocation.y
+                                    let handleDistance = hypot(startX - dividerX, startY - height / 2)
+                                    let hitDivider = hasDivider && (abs(startX - dividerX) <= 30 || handleDistance <= 40)
+
+                                    if zoomScale > 1.01 && !hitDivider {
+                                        activeDragMode = .pan
+                                        lastPanOffset = effectiveOffset
+                                    } else if hasDivider {
+                                        activeDragMode = .divider
+                                        dragStartDividerX = dividerX
+                                        if hitDivider {
+                                            UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.55)
+                                        }
+                                    }
+                                }
+
+                                switch activeDragMode {
+                                case .divider:
+                                    let newX = dragStartDividerX + val.translation.width
+                                    revealPercent = max(0.02, min(0.98, newX / width))
+                                case .pan:
+                                    let proposed = CGSize(
+                                        width: lastPanOffset.width + val.translation.width,
+                                        height: lastPanOffset.height + val.translation.height
+                                    )
+                                    panOffset = clampedPreviewOffset(proposed, scale: zoomScale, containerSize: geo.size)
+                                case .none:
+                                    break
+                                }
+                            }
+                            .onEnded { _ in
+                                if activeDragMode == .pan {
+                                    let settled = clampedPreviewOffset(panOffset, scale: zoomScale, containerSize: geo.size)
+                                    panOffset = settled
+                                    lastPanOffset = settled
+                                }
+                                activeDragMode = nil
                             }
                     )
                     .simultaneousGesture(
                         MagnificationGesture()
                             .onChanged { val in
-                                zoomScale = max(1.0, min(4.0, lastZoomScale * val))
+                                if !isPinching {
+                                    isPinching = true
+                                    activeDragMode = nil
+                                    lastPanOffset = effectiveOffset
+                                }
+                                let newScale = max(1.0, min(4.0, lastZoomScale * val))
+                                let ratio = newScale / max(lastZoomScale, 1.0)
+                                let scaledOffset = CGSize(
+                                    width: lastPanOffset.width * ratio,
+                                    height: lastPanOffset.height * ratio
+                                )
+                                zoomScale = newScale
+                                panOffset = clampedPreviewOffset(scaledOffset, scale: newScale, containerSize: geo.size)
                             }
                             .onEnded { _ in
-                                lastZoomScale = zoomScale
+                                isPinching = false
+                                if zoomScale <= 1.02 {
+                                    withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
+                                        zoomScale = 1.0
+                                        panOffset = .zero
+                                    }
+                                    lastZoomScale = 1.0
+                                    lastPanOffset = .zero
+                                } else {
+                                    lastZoomScale = zoomScale
+                                    let settled = clampedPreviewOffset(panOffset, scale: zoomScale, containerSize: geo.size)
+                                    panOffset = settled
+                                    lastPanOffset = settled
+                                }
                             }
                     )
                 }
@@ -635,13 +750,14 @@ private struct SplitRevealShape: Shape {
 private struct SplitDividerView: View {
     let xPos: CGFloat
     let containerHeight: CGFloat
+    var isDragging: Bool = false
 
     var body: some View {
         ZStack {
             // 垂直分割白线
             Rectangle()
                 .fill(Color.white)
-                .frame(width: 2, height: containerHeight)
+                .frame(width: isDragging ? 2.5 : 2, height: containerHeight)
                 .shadow(color: .black.opacity(0.6), radius: 2)
 
             // 圆形拖拽手柄
@@ -658,6 +774,8 @@ private struct SplitDividerView: View {
                     }
                     .foregroundColor(.black)
                 )
+                .scaleEffect(isDragging ? 1.12 : 1.0)
+                .animation(.easeOut(duration: 0.14), value: isDragging)
         }
         .position(x: xPos, y: containerHeight / 2)
         .allowsHitTesting(false)

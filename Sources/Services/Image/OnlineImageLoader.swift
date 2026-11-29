@@ -162,7 +162,12 @@ public actor OnlineImageLoader {
         if urlString.hasPrefix("localmanga://") {
             try Task.checkCancellation()
             let rendered: UIImage? = await Task.detached(priority: .userInitiated) {
-                LocalMangaLibraryManager.shared.renderImage(for: urlString)
+                autoreleasepool {
+                    guard let img = LocalMangaLibraryManager.shared.renderImage(for: urlString) else {
+                        return nil
+                    }
+                    return img.preparingForDisplay() ?? img
+                }
             }.value
             try Task.checkCancellation()
             guard let localImage = rendered else {
@@ -175,18 +180,26 @@ public actor OnlineImageLoader {
         try Task.checkCancellation()
 
         // 优先命中永久离线下载目录（不受系统 Caches 清理影响），其次查临时浏览磁盘缓存
+        // 统一放进后台线程完成磁盘读取与 preparingForDisplay 预解码，杜绝翻页动画帧主线程解码卡顿
         let offlinePath = offlineFileURL(for: identityKey)
-        if let data = try? Data(contentsOf: offlinePath), let offlineImage = UIImage(data: data) {
-            let cost = max(data.count, Self.memoryCost(of: offlineImage))
-            memoryCache.setObject(offlineImage, forKey: cacheKey, cost: cost)
-            return offlineImage
-        }
-
         let diskPath = diskFileURL(for: identityKey)
-        if let data = try? Data(contentsOf: diskPath), let diskImage = UIImage(data: data) {
-            let cost = max(data.count, Self.memoryCost(of: diskImage))
-            memoryCache.setObject(diskImage, forKey: cacheKey, cost: cost)
-            return diskImage
+        let cachedDiskResult: (image: UIImage, byteCount: Int)? = await Task.detached(priority: .userInitiated) {
+            if let data = try? Data(contentsOf: offlinePath),
+               let decoded = Self.decodeForDisplay(from: data) {
+                return (decoded, data.count)
+            }
+            if let data = try? Data(contentsOf: diskPath),
+               let decoded = Self.decodeForDisplay(from: data) {
+                return (decoded, data.count)
+            }
+            return nil
+        }.value
+
+        try Task.checkCancellation()
+        if let cachedDiskResult {
+            let cost = max(cachedDiskResult.byteCount, Self.memoryCost(of: cachedDiskResult.image))
+            memoryCache.setObject(cachedDiskResult.image, forKey: cacheKey, cost: cost)
+            return cachedDiskResult.image
         }
 
         try Task.checkCancellation()
@@ -225,10 +238,13 @@ public actor OnlineImageLoader {
                     }
 
                     try? processed.cacheData.write(to: diskPath, options: .atomic)
+                    let preparedImage = autoreleasepool {
+                        processed.image.preparingForDisplay() ?? processed.image
+                    }
                     await self.finishInFlight(
                         key: identityKey,
                         entry: newEntry,
-                        result: .success(processed.image)
+                        result: .success(preparedImage)
                     )
                 } catch {
                     await self.finishInFlight(
@@ -479,6 +495,13 @@ public actor OnlineImageLoader {
 
     private nonisolated func offlineFileURL(for key: String) -> URL {
         offlineImagesDirectory.appendingPathComponent(cacheHash(for: key))
+    }
+
+    private nonisolated static func decodeForDisplay(from data: Data) -> UIImage? {
+        autoreleasepool {
+            guard let img = UIImage(data: data) else { return nil }
+            return img.preparingForDisplay() ?? img
+        }
     }
 
     private nonisolated static func memoryCost(of image: UIImage) -> Int {

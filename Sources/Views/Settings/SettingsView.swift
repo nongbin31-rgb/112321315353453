@@ -190,7 +190,7 @@ public struct SettingsView: View {
                         }
                     }
 
-                    Picker("默认左右翻页特效", selection: $store.pageTurningEffect) {
+                    Picker("默认翻页特效", selection: $store.pageTurningEffect) {
                         ForEach(PageTurningEffect.allCases) { effect in
                             Text(effect.displayName).tag(effect)
                         }
@@ -207,7 +207,7 @@ public struct SettingsView: View {
                     if store.enableLandscapeDoublePage {
                         Toggle("双页模式封面单独成页", isOn: $store.isolateCoverInDoublePage)
                     }
-                    Toggle("点击左右两侧翻页", isOn: $store.enableTapPageTurn)
+                    Toggle("点击画面两侧翻页", isOn: $store.enableTapPageTurn)
                     if store.enableTapPageTurn {
                         Toggle("翻转点击翻页方向", isOn: $store.invertTapPageTurn)
                     }

@@ -51,18 +51,22 @@ public struct ZoomableWebtoonContainer<Content: View>: View {
                         MagnificationGesture()
                             .onChanged { value in
                                 let rawScale = lastScale * value
-                                // 允许捏合缩放范围：0.85x（轻微弹性）~ 5.2x
-                                let newScale = min(max(rawScale, 0.85), 5.2)
+                                // 默认宽度 (1.0x) 起禁止继续缩小，仅允许在 1.0x ~ 5.0x 范围内放大
+                                let newScale = min(max(rawScale, 1.0), 5.0)
                                 scale = newScale
                                 offset = clampOffset(offset, scale: newScale, viewportSize: viewportSize, allowRubberBand: true)
                             }
                             .onEnded { _ in
                                 if scale < 1.05 {
-                                    // 缩放小于 1.05x 时弹簧弹性复原
-                                    impactFeedback.impactOccurred()
-                                    withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
-                                        scale = 1.0
-                                        offset = .zero
+                                    // 仅从真正放大态缩回 1.0x 时执行震动与动画复位，默认宽度下捏缩零响应
+                                    if lastScale > 1.05 || scale > 1.001 || offset != .zero {
+                                        if lastScale > 1.05 {
+                                            impactFeedback.impactOccurred()
+                                        }
+                                        withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                                            scale = 1.0
+                                            offset = .zero
+                                        }
                                     }
                                     lastScale = 1.0
                                     lastOffset = .zero

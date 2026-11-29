@@ -1104,9 +1104,16 @@ public final class AppStore: ObservableObject {
         return MangaLayoutDetector.detectCategory(for: manga)
     }
 
+    private static let persistenceQueue = DispatchQueue(
+        label: "com.selfsigned.kedaonlinereader.appstore.persistence",
+        qos: .utility
+    )
+
     private func save<T: Encodable>(_ value: T, key: String) {
-        if let data = try? JSONEncoder().encode(value) {
-            UserDefaults.standard.set(data, forKey: key)
+        Self.persistenceQueue.async {
+            if let data = try? JSONEncoder().encode(value) {
+                UserDefaults.standard.set(data, forKey: key)
+            }
         }
     }
 

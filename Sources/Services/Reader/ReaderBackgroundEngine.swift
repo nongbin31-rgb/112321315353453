@@ -1223,6 +1223,31 @@ public final class ReaderTextureCache: @unchecked Sendable {
         return loaded
     }
 
+    /// 同步零计算读取已缓存的单页沉浸式模糊背景图（供 SwiftUI body 直接读取，绝不阻塞主线程）
+    public func cachedAmbientBlurImage(for cacheKey: String) -> UIImage? {
+        ambientBlurCache.object(forKey: cacheKey as NSString)
+    }
+
+    /// 异步生成并缓存单页沉浸式模糊背景图（将 CoreImage 模糊移出主线程，遵守后台 GPU 保护）
+    public func loadAmbientBlurImageAsync(for image: UIImage, cacheKey: String) async -> UIImage? {
+        if let cached = ambientBlurCache.object(forKey: cacheKey as NSString) {
+            return cached
+        }
+        guard UpscalerRuntimeGuard.shared.isGPUExecutionPermitted else {
+            return nil
+        }
+        return await withCheckedContinuation { continuation in
+            queue.async { [weak self] in
+                guard let self, UpscalerRuntimeGuard.shared.isGPUExecutionPermitted else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                let result = self.ambientBlurImage(for: image, cacheKey: cacheKey)
+                continuation.resume(returning: result)
+            }
+        }
+    }
+
     /// 生成并缓存用于单页沉浸式背景的轻量下采样高斯模糊图（避免翻页 3D 卷曲动画对大图实时离屏模糊掉帧）
     public func ambientBlurImage(for image: UIImage, cacheKey: String) -> UIImage? {
         let key = cacheKey as NSString
@@ -2129,6 +2154,7 @@ public struct SpineShadowOverlayView: View {
         case leading
         case trailing
         case center
+        case top
     }
 
     public let edge: Edge
@@ -2189,6 +2215,20 @@ public struct SpineShadowOverlayView: View {
                         endPoint: .trailing
                     )
                     .frame(width: 16)
+                    Spacer()
+                }
+            case .top:
+                VStack(spacing: 0) {
+                    if showDividingLine {
+                        Color.black.opacity(0.12)
+                            .frame(height: 0.5)
+                    }
+                    LinearGradient(
+                        colors: [Color.black.opacity(0.24), Color.black.opacity(0.06), Color.clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: 24)
                     Spacer()
                 }
             }

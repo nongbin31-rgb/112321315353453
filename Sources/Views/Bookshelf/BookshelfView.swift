@@ -208,7 +208,7 @@ public struct BookshelfView: View {
                                     store: store,
                                     callbacks: callbacks
                                 )
-                                .padding(.bottom, isEditing ? 88 : 28)
+                                .padding(.bottom, AppDesignStyle.usesLiquidGlass ? (isEditing ? 88 : 28) : (isEditing ? 78 : 8))
                             }
                             .refreshable {
                                 await checkBookshelfUpdates(forceAll: false, silent: false)

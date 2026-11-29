@@ -230,6 +230,7 @@ public final class OfflineDownloadManager: ObservableObject {
         chapter: MangaChapter,
         adapter: any MangaSourceProtocol
     ) {
+        guard manga.sourceID != LocalMangaSource.sourceID else { return }
         let key = recordKey(mangaKey: manga.compositeKey, chapterID: chapter.id)
         guard downloadedChapters[key] == nil else { return }
 
@@ -257,6 +258,7 @@ public final class OfflineDownloadManager: ObservableObject {
         chapters: [MangaChapter],
         adapter: any MangaSourceProtocol
     ) -> Int {
+        guard manga.sourceID != LocalMangaSource.sourceID else { return 0 }
         var added = 0
         for chapter in chapters {
             let key = recordKey(mangaKey: manga.compositeKey, chapterID: chapter.id)

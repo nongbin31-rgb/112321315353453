@@ -884,7 +884,7 @@ public struct ReaderView: View {
 
     private func isDoublePageActive(for windowSize: CGSize) -> Bool {
         store.enableLandscapeDoublePage
-            && activeLayoutMode != .verticalWebtoon
+            && activeLayoutMode.isHorizontalPaged
             && !isCompareMode
             && windowSize.width > windowSize.height * 1.05
             && pages.count > 1
@@ -1010,9 +1010,9 @@ public struct ReaderView: View {
                         showChrome.toggle()
                     }
                 },
-                onTapLocation: { normalizedX, isZoomed in
-                    handleHorizontalPageTap(
-                        normalizedX: normalizedX,
+                onTapLocation: { normalizedPoint, isZoomed in
+                    handlePageTap(
+                        normalizedPoint: normalizedPoint,
                         isZoomed: isZoomed,
                         activeSpreads: spreads
                     )
@@ -1039,7 +1039,7 @@ public struct ReaderView: View {
                 }
             )
         } else if store.pageTurningEffect == .curling {
-            // 仿真书本卷页模式 (PageCurl 3D立体网格折叠)
+            // 仿真书本卷页模式 (PageCurl 3D立体网格折叠，支持水平/垂直卷页)
             StablePageCurlReaderView(
                 pages: pages,
                 upscalerConfig: store.upscalerConfig,
@@ -1048,6 +1048,7 @@ public struct ReaderView: View {
                 filterConfig: store.imageFilterConfig,
                 isCompareMode: isCompareMode,
                 isRightToLeft: activeLayoutMode == .pagedRTL,
+                isVertical: activeLayoutMode.isVerticalPaged,
                 soundEnabled: store.pageTurnSoundEnabled,
                 showSpineShadow: store.showSpineShadowInCurl,
                 background: store.preferredReaderBackground,
@@ -1065,8 +1066,8 @@ public struct ReaderView: View {
                         showChrome.toggle()
                     }
                 },
-                onTapLocation: { normalizedX, isZoomed in
-                    handleHorizontalPageTap(normalizedX: normalizedX, isZoomed: isZoomed)
+                onTapLocation: { normalizedPoint, isZoomed in
+                    handlePageTap(normalizedPoint: normalizedPoint, isZoomed: isZoomed)
                 },
                 onStatusUpdate: { text in
                     currentHUDText = text
@@ -1081,8 +1082,9 @@ public struct ReaderView: View {
                     }
                 }
             )
+            .id("curl_\(activeLayoutMode.isVerticalPaged)")
         } else if store.pageTurningEffect == .cover {
-            // 层叠覆盖模式 (Cover 纸页平移抽离与边缘落影)
+            // 层叠覆盖模式 (Cover 纸页平移抽离与边缘落影，支持水平/垂直抽离)
             CoverPageReaderView(
                 pages: pages,
                 upscalerConfig: store.upscalerConfig,
@@ -1091,6 +1093,7 @@ public struct ReaderView: View {
                 filterConfig: store.imageFilterConfig,
                 isCompareMode: isCompareMode,
                 isRightToLeft: activeLayoutMode == .pagedRTL,
+                isVertical: activeLayoutMode.isVerticalPaged,
                 soundEnabled: store.pageTurnSoundEnabled,
                 background: store.preferredReaderBackground,
                 texture: store.readerTextureType,
@@ -1107,8 +1110,8 @@ public struct ReaderView: View {
                         showChrome.toggle()
                     }
                 },
-                onTapLocation: { normalizedX, isZoomed in
-                    handleHorizontalPageTap(normalizedX: normalizedX, isZoomed: isZoomed)
+                onTapLocation: { normalizedPoint, isZoomed in
+                    handlePageTap(normalizedPoint: normalizedPoint, isZoomed: isZoomed)
                 },
                 onStatusUpdate: { text in
                     currentHUDText = text
@@ -1124,7 +1127,7 @@ public struct ReaderView: View {
                 }
             )
         } else {
-            // 阻尼磁吸滑动 (SnapPage) 与 零延迟模式 (Instant)
+            // 阻尼磁吸滑动 (SnapPage) 与 零延迟模式 (Instant)，支持水平/垂直整页翻页
             SnapPageReaderView(
                 pages: pages,
                 upscalerConfig: store.upscalerConfig,
@@ -1133,6 +1136,7 @@ public struct ReaderView: View {
                 filterConfig: store.imageFilterConfig,
                 isCompareMode: isCompareMode,
                 isRightToLeft: activeLayoutMode == .pagedRTL,
+                isVertical: activeLayoutMode.isVerticalPaged,
                 turningEffect: store.pageTurningEffect,
                 soundEnabled: store.pageTurnSoundEnabled,
                 background: store.preferredReaderBackground,
@@ -1149,8 +1153,8 @@ public struct ReaderView: View {
                         showChrome.toggle()
                     }
                 },
-                onTapLocation: { normalizedX, isZoomed in
-                    handleHorizontalPageTap(normalizedX: normalizedX, isZoomed: isZoomed)
+                onTapLocation: { normalizedPoint, isZoomed in
+                    handlePageTap(normalizedPoint: normalizedPoint, isZoomed: isZoomed)
                 },
                 onStatusUpdate: { text in
                     currentHUDText = text
@@ -1323,17 +1327,17 @@ public struct ReaderView: View {
                         Button {
                             showBackgroundPickerSheet = true
                         } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: store.preferredReaderBackground.systemIcon)
-                                Text(store.preferredReaderBackground == .texture ? store.readerTextureType.shortName : store.preferredReaderBackground.title)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.82)
+                            readerBottomPillSurface(fallbackFill: Color.white.opacity(0.2)) {
+                                HStack(spacing: 5) {
+                                    Image(systemName: store.preferredReaderBackground.systemIcon)
+                                    Text(store.preferredReaderBackground == .texture ? store.readerTextureType.shortName : store.preferredReaderBackground.title)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.82)
+                                }
+                                .font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
                             }
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
-                            .background(Color.white.opacity(0.2), in: Capsule())
-                            .foregroundStyle(.white)
                         }
 
                         Spacer(minLength: 4)
@@ -1342,23 +1346,26 @@ public struct ReaderView: View {
                             showUpscalerSheet = true
                         } label: {
                             if store.enableImageUpscaler {
-                                HStack(spacing: 5) {
-                                    Image(systemName: "sparkles")
-                                    Text(store.upscalerConfig.model.displayName)
-                                        .lineLimit(1)
-                                        .minimumScaleFactor(0.82)
+                                readerBottomPillSurface(
+                                    tint: Color.accentColor,
+                                    fallbackFill: Color.accentColor
+                                ) {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "sparkles")
+                                        Text(store.upscalerConfig.model.displayName)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.82)
+                                    }
+                                    .font(.subheadline.weight(.semibold))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
                                 }
-                                .font(.subheadline.weight(.semibold))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 7)
-                                .background(Color.accentColor, in: Capsule())
-                                .foregroundStyle(.white)
                             } else {
-                                Image(systemName: "sparkles")
-                                    .font(.system(size: 16, weight: .semibold))
-                                    .frame(width: 36, height: 36)
-                                    .background(Color.white.opacity(0.2), in: Circle())
-                                    .foregroundStyle(.white)
+                                readerBottomCircleSurface(fallbackFill: Color.white.opacity(0.2)) {
+                                    Image(systemName: "sparkles")
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .frame(width: 36, height: 36)
+                                }
                             }
                         }
                         .accessibilityLabel(store.enableImageUpscaler ? "画质增强（\(store.upscalerConfig.model.displayName)）" : "画质增强")
@@ -1434,6 +1441,39 @@ public struct ReaderView: View {
         }
     }
 
+    @ViewBuilder
+    private func readerBottomPillSurface<Content: View>(
+        tint: Color? = nil,
+        fallbackFill: Color,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        if AppDesignStyle.usesLiquidGlass {
+            content()
+                .foregroundStyle(.white)
+                .liquidGlassCapsule(interactive: true, tint: tint)
+        } else {
+            content()
+                .background(fallbackFill, in: Capsule())
+                .foregroundStyle(.white)
+        }
+    }
+
+    @ViewBuilder
+    private func readerBottomCircleSurface<Content: View>(
+        fallbackFill: Color,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        if AppDesignStyle.usesLiquidGlass {
+            content()
+                .foregroundStyle(.white)
+                .liquidGlassCircle(interactive: true)
+        } else {
+            content()
+                .background(fallbackFill, in: Circle())
+                .foregroundStyle(.white)
+        }
+    }
+
     /// 获取当前设备绝对可靠的安全区域边距（防止全屏沉浸/隐藏状态栏时系统 UIWindow 错误返回 0）
     private var safeAreaInsetsResolved: UIEdgeInsets {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -1493,10 +1533,11 @@ public struct ReaderView: View {
         hasInitializedLayout = true
     }
 
-    /// 水平翻页模式（日漫 / 常规 / 横屏双页）三段式点击热区处理：
-    /// 左侧 [0, 0.30) / 中间 [0.30, 0.70] 唤出工具栏 / 右侧 (0.70, 1.0]
-    private func handleHorizontalPageTap(
-        normalizedX: CGFloat,
+    /// 整页翻页模式（日漫 / 常规 / 上下翻页 / 横屏双页）三段式点击热区处理：
+    /// - 水平翻页：左侧 [0, 0.30) / 中间 [0.30, 0.70] 唤出工具栏 / 右侧 (0.70, 1.0]
+    /// - 上下翻页：上方 [0, 0.30) / 中间 [0.30, 0.70] 唤出工具栏 / 下方 (0.70, 1.0]
+    private func handlePageTap(
+        normalizedPoint: CGPoint,
         isZoomed: Bool,
         activeSpreads: [ReaderPageSpread]? = nil
     ) {
@@ -1520,20 +1561,22 @@ public struct ReaderView: View {
             return
         }
 
-        let isLeftZone = normalizedX < 0.30
-        let isRightZone = normalizedX > 0.70
-        guard isLeftZone || isRightZone else {
+        let isVerticalTap = activeLayoutMode.isVerticalPaged && (activeSpreads == nil)
+        let axisCoord = isVerticalTap ? normalizedPoint.y : normalizedPoint.x
+        let isLeadingZone = axisCoord < 0.30
+        let isTrailingZone = axisCoord > 0.70
+        guard isLeadingZone || isTrailingZone else {
             withAnimation(.spring(response: 0.30, dampingFraction: 0.92)) {
                 showChrome.toggle()
             }
             return
         }
 
-        // 默认：日漫 (RTL) 左=下一页、右=上一页；常规 (LTR) 左=上一页、右=下一页
-        // 开启翻转方向开关后左右语义互换
-        let baseLeftIsNext = (activeLayoutMode == .pagedRTL)
-        let effectiveLeftIsNext = store.invertTapPageTurn ? !baseLeftIsNext : baseLeftIsNext
-        let goNext = isLeftZone ? effectiveLeftIsNext : !effectiveLeftIsNext
+        // 默认：日漫 (RTL) 左=下一页、右=上一页；常规 (LTR) 左=上一页、右=下一页；上下翻页 上=上一页、下=下一页
+        // 开启翻转方向开关后语义互换
+        let baseLeadingIsNext = (!isVerticalTap && activeLayoutMode == .pagedRTL)
+        let effectiveLeadingIsNext = store.invertTapPageTurn ? !baseLeadingIsNext : baseLeadingIsNext
+        let goNext = isLeadingZone ? effectiveLeadingIsNext : !effectiveLeadingIsNext
 
         let targetIndex: Int
         if let spreads = activeSpreads, !spreads.isEmpty {
@@ -1629,23 +1672,19 @@ public struct ReaderView: View {
                 Label("翻译设置（\(translationManager.config.activeEngineSummary)）", systemImage: "slider.horizontal.3")
             }
         } label: {
-            HStack(spacing: 4) {
+            ZStack {
                 if isTranslatingCurrent {
                     ProgressView()
                         .tint(.white)
-                        .scaleEffect(0.72)
-                        .frame(width: 14, height: 14)
+                        .scaleEffect(0.78)
                 } else {
                     Image(systemName: isActiveOverlay ? "character.bubble.fill" : "character.bubble")
-                        .font(.caption.weight(.semibold))
+                        .font(.system(size: 15, weight: .semibold))
                 }
-                Text("译")
-                    .font(.caption.weight(.semibold))
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
             .foregroundStyle(.white)
-            .liquidGlassCapsule(
+            .frame(width: 34, height: 34)
+            .liquidGlassCircle(
                 interactive: true,
                 tint: isActiveOverlay ? Color.purple.opacity(0.85) : nil
             )
@@ -1829,7 +1868,7 @@ public struct ReaderView: View {
         progressPersistDebounceTask?.cancel()
         progressPersistDebounceTask = Task { @MainActor in
             do {
-                try await Task.sleep(nanoseconds: 320_000_000)
+                try await Task.sleep(nanoseconds: 500_000_000)
             } catch {
                 return
             }
@@ -2355,6 +2394,9 @@ private struct ReaderUpscalerSheet: View {
     var onOpenImageFilter: () -> Void
 
     private var tapTurnDirectionSummary: String {
+        if layoutMode.isVerticalPaged {
+            return store.invertTapPageTurn ? "上→下一页 · 下→上一页" : "上→上一页 · 下→下一页"
+        }
         let baseLeftIsNext = (layoutMode == .pagedRTL)
         let effectiveLeftIsNext = store.invertTapPageTurn ? !baseLeftIsNext : baseLeftIsNext
         return effectiveLeftIsNext ? "左→下一页 · 右→上一页" : "左→上一页 · 右→下一页"
@@ -2436,19 +2478,21 @@ private struct ReaderUpscalerSheet: View {
                     }
 
                     if layoutMode != .verticalWebtoon {
-                        Picker("左右翻页特效", selection: $turningEffect) {
+                        Picker("翻页特效", selection: $turningEffect) {
                             ForEach(PageTurningEffect.allCases) { effect in
                                 Text(effect.displayName).tag(effect)
                             }
                         }
 
-                        Toggle("横屏 / iPad 双页对开", isOn: $store.enableLandscapeDoublePage)
+                        if layoutMode.isHorizontalPaged {
+                            Toggle("横屏 / iPad 双页对开", isOn: $store.enableLandscapeDoublePage)
 
-                        if store.enableLandscapeDoublePage {
-                            Toggle("封面单独成页（对开偏移校正）", isOn: $store.isolateCoverInDoublePage)
+                            if store.enableLandscapeDoublePage {
+                                Toggle("封面单独成页（对开偏移校正）", isOn: $store.isolateCoverInDoublePage)
+                            }
                         }
 
-                        Toggle("点击左右两侧翻页", isOn: $store.enableTapPageTurn)
+                        Toggle(layoutMode.isVerticalPaged ? "点击上下两侧翻页" : "点击左右两侧翻页", isOn: $store.enableTapPageTurn)
 
                         if store.enableTapPageTurn {
                             HStack(spacing: 10) {
@@ -2468,7 +2512,10 @@ private struct ReaderUpscalerSheet: View {
                                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                     #endif
                                 } label: {
-                                    Label("翻转方向", systemImage: "arrow.left.arrow.right")
+                                    Label(
+                                        "翻转方向",
+                                        systemImage: layoutMode.isVerticalPaged ? "arrow.up.arrow.down" : "arrow.left.arrow.right"
+                                    )
                                         .font(.caption.weight(.semibold))
                                         .padding(.horizontal, 10)
                                         .padding(.vertical, 6)
@@ -2482,7 +2529,10 @@ private struct ReaderUpscalerSheet: View {
                         Toggle("翻页音效与轻触震动", isOn: $soundEnabled)
 
                         if turningEffect == .curling {
-                            Toggle("书脊中缝立体渐变阴影", isOn: $showSpineShadow)
+                            Toggle(
+                                layoutMode.isVerticalPaged ? "仿真卷页顶部装订阴影" : "书脊中缝立体渐变阴影",
+                                isOn: $showSpineShadow
+                            )
                         }
                     }
 

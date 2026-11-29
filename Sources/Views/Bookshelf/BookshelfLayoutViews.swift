@@ -369,7 +369,7 @@ private struct BookshelfFocusShelfView: View {
                     }
                 }
                 .padding(.horizontal, gridHorizontalPadding)
-                .scaleEffect(pinchVisualScale, anchor: .top)
+                .scaleEffect(pinchVisualScale, anchor: .center)
             }
         }
         .allowsHitTesting(!isPinchActive)
@@ -396,7 +396,7 @@ private struct BookshelfFocusShelfView: View {
                     }
                     pinchReleaseGuardTask?.cancel()
                     pinchReleaseGuardTask = Task {
-                        try? await Task.sleep(nanoseconds: 140_000_000)
+                        try? await Task.sleep(nanoseconds: 120_000_000)
                         guard !Task.isCancelled else { return }
                         await MainActor.run {
                             isPinchActive = false
@@ -446,6 +446,11 @@ private struct BookshelfPinchZoomInstaller: UIViewRepresentable {
         view.onMovedToWindow = { [weak coordinator = context.coordinator, weak view] in
             guard let coordinator, let view else { return }
             coordinator.attachIfNeeded(from: view)
+            // 兜底：部分 SwiftUI 布局首帧挂载时宿主 ScrollView 尚未完成层级建立，下一帧补挂一次
+            DispatchQueue.main.async { [weak coordinator, weak view] in
+                guard let coordinator, let view else { return }
+                coordinator.attachIfNeeded(from: view)
+            }
         }
         return view
     }
@@ -489,9 +494,9 @@ private struct BookshelfPinchZoomInstaller: UIViewRepresentable {
         private var lastStepTimestamp: CFAbsoluteTime = 0
 
         /// 步进灵敏度与防跳档间隔
-        private let pinchInThreshold: CGFloat = 0.85   // 双指收拢 15% -> 列数 +1（更紧凑）
-        private let pinchOutThreshold: CGFloat = 1.17  // 双指张开 17% -> 列数 -1（更大封面）
-        private let minStepInterval: CFAbsoluteTime = 0.15
+        private let pinchInThreshold: CGFloat = 0.87   // 双指收拢 13% -> 列数 +1（更紧凑）
+        private let pinchOutThreshold: CGFloat = 1.15  // 双指张开 15% -> 列数 -1（更大封面）
+        private let minStepInterval: CFAbsoluteTime = 0.16
 
         init(
             isEnabled: Bool,
@@ -554,24 +559,44 @@ private struct BookshelfPinchZoomInstaller: UIViewRepresentable {
             _ gestureRecognizer: UIGestureRecognizer,
             shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
         ) -> Bool {
-            // 仅在尚未进入捏合态时允许与 ScrollView pan 共存（吸收双指先后落指时间差）；
-            // 一旦进入 .began 立即独占，彻底杜绝边捏合边乱滚
-            if !isPinching, let sv = attachedScrollView, otherGestureRecognizer === sv.panGestureRecognizer {
-                return true
+            // 系统边缘返回手势不共存
+            if otherGestureRecognizer is UIScreenEdgePanGestureRecognizer {
+                return false
             }
-            return false
+            // 进入捏合前允许与所有子视图/滚动手势（含书本卡片的 NavigationLink 点击与 contextMenu 长按）共存，
+            // 彻底避免手指落在漫画封面上时被 SwiftUI 内部手势拦截导致无法触发；
+            // 一旦进入 .began 立即返回 false 独占并主动清场。
+            return !isPinching
+        }
+
+        private func cancelCompetingGestures(in rootView: UIView, excluding pinch: UIGestureRecognizer) {
+            if let recognizers = rootView.gestureRecognizers {
+                for recognizer in recognizers where recognizer !== pinch && !(recognizer is UIScreenEdgePanGestureRecognizer) {
+                    guard recognizer.isEnabled else { continue }
+                    switch recognizer.state {
+                    case .possible, .began, .changed:
+                        recognizer.isEnabled = false
+                        recognizer.isEnabled = true
+                    default:
+                        break
+                    }
+                }
+            }
+            for subview in rootView.subviews {
+                cancelCompetingGestures(in: subview, excluding: pinch)
+            }
         }
 
         @objc private func handlePinch(_ gesture: UIPinchGestureRecognizer) {
             switch gesture.state {
             case .began:
                 isPinching = true
-                anchorScale = max(gesture.scale, 0.01)
+                // 保留从 1.0 到 .began 首帧的初始捏合位移，避免前 10% 手势动作被白白吞掉
+                anchorScale = 1.0
                 lastStepTimestamp = 0
-                // 立即打断已经开始的纵向拖拽，锁定页面位置不乱蹿
-                if let pan = attachedScrollView?.panGestureRecognizer, pan.isEnabled {
-                    pan.isEnabled = false
-                    pan.isEnabled = true
+                // 立即打断滚动、书本按压与长按菜单手势，锁死页面且杜绝松手误点进详情页
+                if let sv = attachedScrollView {
+                    cancelCompetingGestures(in: sv, excluding: gesture)
                 }
                 onPinchBegan()
 
@@ -581,8 +606,8 @@ private struct BookshelfPinchZoomInstaller: UIViewRepresentable {
                 let scale = max(gesture.scale, 0.01)
                 let ratio = scale / max(anchorScale, 0.01)
 
-                // 轻柔视觉阻尼反馈（0.92 ~ 1.09），让用户第一帧即明确感知正在缩放
-                let dampedVisual = min(max(1.0 + (ratio - 1.0) * 0.30, 0.92), 1.09)
+                // 轻柔视觉阻尼反馈（0.94 ~ 1.07），让用户第一帧即明确感知正在缩放
+                let dampedVisual = min(max(1.0 + (ratio - 1.0) * 0.28, 0.94), 1.07)
                 onVisualScaleChanged(dampedVisual)
 
                 let now = CFAbsoluteTimeGetCurrent()
@@ -952,18 +977,19 @@ private struct BookshelfFocusGridCard: View {
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, minHeight: titleBlockHeight, maxHeight: titleBlockHeight, alignment: .topLeading)
 
-            HStack(spacing: 3) {
-                if !isDense {
+            HStack(spacing: isDense ? 2 : 3) {
+                if !isUltraDense {
                     if !manga.statusText.isEmpty {
-                        BookshelfStatusDotText(statusText: manga.statusText)
+                        BookshelfStatusDotText(statusText: manga.statusText, compact: isDense)
                     } else if !manga.author.isEmpty {
                         Text(manga.displayAuthor)
-                            .font(.system(size: 10, weight: .medium))
+                            .font(.system(size: isDense ? 9.0 : 10, weight: .medium))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                     }
 
-                    Spacer(minLength: 4)
+                    Spacer(minLength: isDense ? 2 : 4)
                 }
 
                 Text(rightProgressLabel)
@@ -977,7 +1003,7 @@ private struct BookshelfFocusGridCard: View {
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
 
-                if isDense {
+                if isUltraDense {
                     Spacer(minLength: 0)
                 }
             }
@@ -1493,35 +1519,61 @@ private struct BookshelfReadingTimelineView: View {
                     .padding(.top, 6)
                     .padding(.bottom, 14)
                 } header: {
-                    HStack {
-                        HStack(spacing: 7) {
-                            Circle()
-                                .fill(section.bucket.dotColor)
-                                .frame(width: 6.5, height: 6.5)
-
-                            Text(section.bucket.title)
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(.primary)
-
-                            Text("\(section.items.count) 部")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .liquidGlassCapsule()
-
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-                    .padding(.bottom, 4)
+                    timelineSectionHeader(for: section)
                 }
             }
         }
         .padding(.bottom, 12)
         .background(Color(uiColor: .systemGroupedBackground))
+    }
+
+    @ViewBuilder
+    private func timelineSectionHeader(for section: BookshelfTimelineSection) -> some View {
+        if AppDesignStyle.usesLiquidGlass {
+            HStack {
+                HStack(spacing: 7) {
+                    Circle()
+                        .fill(section.bucket.dotColor)
+                        .frame(width: 6.5, height: 6.5)
+
+                    Text(section.bucket.title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.primary)
+
+                    Text("\(section.items.count) 部")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .liquidGlassCapsule()
+
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 4)
+        } else {
+            HStack {
+                Text(section.bucket.title)
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("\(section.items.count) 部")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.secondary.opacity(0.8))
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .background(.ultraThinMaterial)
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(Color(uiColor: .separator).opacity(0.35))
+                    .frame(height: 0.5)
+            }
+        }
     }
 }
 
@@ -1928,6 +1980,7 @@ private struct BookshelfInlineChapterPill: View {
 /// 连载/完结微状态圆点 + 文本
 private struct BookshelfStatusDotText: View {
     let statusText: String
+    var compact: Bool = false
 
     private var dotColor: Color? {
         if MangaSerialStatusHelper.isOngoingStatus(statusText) {
@@ -1940,16 +1993,17 @@ private struct BookshelfStatusDotText: View {
     }
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: compact ? 2.5 : 4) {
             if let dotColor {
                 Circle()
                     .fill(dotColor)
-                    .frame(width: 5, height: 5)
+                    .frame(width: compact ? 4 : 5, height: compact ? 4 : 5)
             }
             Text(statusText)
-                .font(.system(size: 10.5, weight: .medium))
+                .font(.system(size: compact ? 9.0 : 10.5, weight: .medium))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+                .minimumScaleFactor(compact ? 0.85 : 1.0)
         }
     }
 }

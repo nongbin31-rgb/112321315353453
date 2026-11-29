@@ -998,11 +998,12 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
             diskQueue.async {
                 autoreleasepool {
                     guard let data = try? Data(contentsOf: fileURL),
-                          let img = UIImage(data: data) else {
+                          let rawImg = UIImage(data: data) else {
                         try? FileManager.default.removeItem(at: fileURL)
                         continuation.resume(returning: nil)
                         return
                     }
+                    let img = rawImg.preparingForDisplay() ?? rawImg
                     // 刷新修改时间作为 LRU 最近访问标记
                     try? FileManager.default.setAttributes(
                         [.modificationDate: Date()],

@@ -112,27 +112,30 @@ final class ComicContainerImageView: UIImageView {
 /// 基于 UIScrollView 桥接的高性能漫画缩放视图（支持 1x~5x 双指缩放、双击放大、单击切换工具栏，支持物理纸张原生底色与微粒纹理双重正片叠底）
 public struct ZoomableImageView: UIViewRepresentable {
     let image: UIImage
+    var resetToken: String = ""
     var texture: ReaderTextureType? = nil
     var textureOpacity: Double = 0.4
     var textureTintOpacity: Double = 1.0
     var textureGrainDensity: Double = 1.0
     var applyTextureToImage: Bool = false
     let onSingleTap: () -> Void
-    var onTapLocation: ((CGFloat, Bool) -> Void)? = nil
+    var onTapLocation: ((CGPoint, Bool) -> Void)? = nil
     var onZoomChanged: ((CGFloat) -> Void)? = nil
 
     public init(
         image: UIImage,
+        resetToken: String = "",
         texture: ReaderTextureType? = nil,
         textureOpacity: Double = 0.4,
         textureTintOpacity: Double = 1.0,
         textureGrainDensity: Double = 1.0,
         applyTextureToImage: Bool = false,
         onSingleTap: @escaping () -> Void,
-        onTapLocation: ((CGFloat, Bool) -> Void)? = nil,
+        onTapLocation: ((CGPoint, Bool) -> Void)? = nil,
         onZoomChanged: ((CGFloat) -> Void)? = nil
     ) {
         self.image = image
+        self.resetToken = resetToken
         self.texture = texture
         self.textureOpacity = textureOpacity
         self.textureTintOpacity = textureTintOpacity
@@ -152,7 +155,7 @@ public struct ZoomableImageView: UIViewRepresentable {
         scrollView.delegate = context.coordinator
         scrollView.minimumZoomScale = 1.0
         scrollView.maximumZoomScale = 5.0
-        scrollView.bouncesZoom = true
+        scrollView.bouncesZoom = false
         scrollView.showsVerticalScrollIndicator = false
         scrollView.showsHorizontalScrollIndicator = false
         scrollView.backgroundColor = .clear
@@ -166,6 +169,7 @@ public struct ZoomableImageView: UIViewRepresentable {
 
         context.coordinator.imageView = imageView
         context.coordinator.scrollView = scrollView
+        context.coordinator.lastResetToken = resetToken
 
         let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleDoubleTap(_:)))
         doubleTap.numberOfTapsRequired = 2
@@ -191,12 +195,30 @@ public struct ZoomableImageView: UIViewRepresentable {
         context.coordinator.onSingleTap = onSingleTap
         context.coordinator.onTapLocation = onTapLocation
         context.coordinator.onZoomChanged = onZoomChanged
+
+        let tokenChanged = !resetToken.isEmpty && context.coordinator.lastResetToken != resetToken
+        if tokenChanged {
+            context.coordinator.lastResetToken = resetToken
+            if uiView.zoomScale != 1.0 {
+                uiView.setZoomScale(1.0, animated: false)
+            }
+            if uiView.contentOffset != .zero {
+                uiView.contentOffset = .zero
+            }
+        }
+
+        var imageChanged = false
         if let imageView = context.coordinator.imageView {
             if imageView.image !== image {
                 imageView.image = image
+                imageChanged = true
                 imageView.updateOverlayFrames()
             }
             if uiView.zoomScale == 1.0 && imageView.frame.size != uiView.bounds.size && uiView.bounds.size != .zero {
+                imageView.frame = uiView.bounds
+                uiView.contentSize = uiView.bounds.size
+                imageView.updateOverlayFrames()
+            } else if tokenChanged && uiView.bounds.size != .zero {
                 imageView.frame = uiView.bounds
                 uiView.contentSize = uiView.bounds.size
                 imageView.updateOverlayFrames()
@@ -207,7 +229,8 @@ public struct ZoomableImageView: UIViewRepresentable {
             opacity: textureOpacity,
             tintOpacity: textureTintOpacity,
             grainDensity: textureGrainDensity,
-            applyToImage: applyTextureToImage
+            applyToImage: applyTextureToImage,
+            forceRefresh: imageChanged || tokenChanged
         )
     }
 
@@ -215,17 +238,20 @@ public struct ZoomableImageView: UIViewRepresentable {
         weak var scrollView: UIScrollView?
         weak var imageView: ComicContainerImageView?
         var onSingleTap: () -> Void
-        var onTapLocation: ((CGFloat, Bool) -> Void)?
+        var onTapLocation: ((CGPoint, Bool) -> Void)?
         var onZoomChanged: ((CGFloat) -> Void)?
+        var lastResetToken: String = ""
 
         private var activeTexture: ReaderTextureType?
         private var activeOpacity: Double = 0.4
+        private var activeTintOpacity: Double = -1.0
         private var activeGrainDensity: Double = 1.0
         private var activeApplyToImage: Bool = false
+        private var hasAppliedTextureOnce: Bool = false
 
         init(
             onSingleTap: @escaping () -> Void,
-            onTapLocation: ((CGFloat, Bool) -> Void)? = nil,
+            onTapLocation: ((CGPoint, Bool) -> Void)? = nil,
             onZoomChanged: ((CGFloat) -> Void)?
         ) {
             self.onSingleTap = onSingleTap
@@ -238,10 +264,24 @@ public struct ZoomableImageView: UIViewRepresentable {
             opacity: Double,
             tintOpacity: Double,
             grainDensity: Double = 1.0,
-            applyToImage: Bool
+            applyToImage: Bool,
+            forceRefresh: Bool = false
         ) {
+            let isUnchanged = hasAppliedTextureOnce
+                && !forceRefresh
+                && self.activeTexture == texture
+                && abs(self.activeOpacity - opacity) < 0.0001
+                && abs(self.activeTintOpacity - tintOpacity) < 0.0001
+                && abs(self.activeGrainDensity - grainDensity) < 0.0001
+                && self.activeApplyToImage == applyToImage
+            if isUnchanged {
+                return
+            }
+
+            self.hasAppliedTextureOnce = true
             self.activeTexture = texture
             self.activeOpacity = opacity
+            self.activeTintOpacity = tintOpacity
             self.activeGrainDensity = grainDensity
             self.activeApplyToImage = applyToImage
 
@@ -428,11 +468,14 @@ public struct ZoomableImageView: UIViewRepresentable {
 
         @objc func handleSingleTap(_ gesture: UITapGestureRecognizer) {
             if let onTapLocation {
-                let width = max(scrollView?.bounds.width ?? UIScreen.main.bounds.width, 1)
-                let locX = gesture.location(in: scrollView).x
-                let normalizedX = min(max(locX / width, 0), 1)
+                let bounds = scrollView?.bounds ?? UIScreen.main.bounds
+                let width = max(bounds.width, 1)
+                let height = max(bounds.height, 1)
+                let loc = gesture.location(in: scrollView)
+                let normalizedX = min(max((loc.x - bounds.origin.x) / width, 0), 1)
+                let normalizedY = min(max((loc.y - bounds.origin.y) / height, 0), 1)
                 let isZoomed = (scrollView?.zoomScale ?? 1.0) > 1.05
-                onTapLocation(normalizedX, isZoomed)
+                onTapLocation(CGPoint(x: normalizedX, y: normalizedY), isZoomed)
             } else {
                 onSingleTap()
             }
@@ -487,8 +530,13 @@ private extension UIImage {
     }
 }
 
-/// 原图 vs 超分 实时分屏拖动对比视图
+/// 原图 vs 超分 实时分屏拖动对比视图（支持未放大全屏拖线、放大后热区拖线 + 画面自由平移 + 双击缩放复位）
 public struct SplitCompareView: View {
+    private enum DragMode {
+        case divider
+        case pan
+    }
+
     let originalImage: UIImage
     let enhancedImage: UIImage
     let engineLabel: String
@@ -498,6 +546,11 @@ public struct SplitCompareView: View {
     @State private var splitRatio: CGFloat = 0.5
     @State private var zoomScale: CGFloat = 1.0
     @State private var lastZoomScale: CGFloat = 1.0
+    @State private var panOffset: CGSize = .zero
+    @State private var lastPanOffset: CGSize = .zero
+    @State private var activeDragMode: DragMode? = nil
+    @State private var dragStartDividerX: CGFloat = 0
+    @State private var isPinching: Bool = false
 
     public init(
         originalImage: UIImage,
@@ -513,11 +566,33 @@ public struct SplitCompareView: View {
         self.onExitCompare = onExitCompare
     }
 
+    private func clampedOffset(
+        _ proposed: CGSize,
+        scale: CGFloat,
+        containerSize: CGSize
+    ) -> CGSize {
+        guard scale > 1.001, containerSize.width > 0, containerSize.height > 0 else {
+            return .zero
+        }
+        let fitted = ZoomableImageView.Coordinator.calculateImageAspectFitRect(
+            imageSize: originalImage.size,
+            bounds: CGRect(origin: .zero, size: containerSize)
+        ).size
+        let maxX = max(0, (fitted.width * scale - containerSize.width) / 2)
+        let maxY = max(0, (fitted.height * scale - containerSize.height) / 2)
+        return CGSize(
+            width: min(max(proposed.width, -maxX), maxX),
+            height: min(max(proposed.height, -maxY), maxY)
+        )
+    }
+
     public var body: some View {
         GeometryReader { geo in
             let width = max(geo.size.width, 1)
             let height = max(geo.size.height, 1)
             let dividerX = max(24, min(width - 24, width * splitRatio))
+            let effectiveOffset = clampedOffset(panOffset, scale: zoomScale, containerSize: geo.size)
+            let isDraggingDivider = (activeDragMode == .divider)
 
             ZStack {
                 // 右侧底层：超分后图像
@@ -525,14 +600,18 @@ public struct SplitCompareView: View {
                     .resizable()
                     .scaledToFit()
                     .scaleEffect(zoomScale)
+                    .offset(effectiveOffset)
                     .frame(width: width, height: height)
+                    .clipped()
 
-                // 左侧裁剪层：原始图像
+                // 左侧裁剪层：原始图像（与超分图共享完全一致的缩放与偏移，分割线锚定视口）
                 Image(uiImage: originalImage)
                     .resizable()
                     .scaledToFit()
                     .scaleEffect(zoomScale)
+                    .offset(effectiveOffset)
                     .frame(width: width, height: height)
+                    .clipped()
                     .mask(
                         HStack(spacing: 0) {
                             Rectangle().frame(width: dividerX)
@@ -543,9 +622,10 @@ public struct SplitCompareView: View {
                 // 分割线与手柄
                 Rectangle()
                     .fill(Color.white)
-                    .frame(width: 2, height: height)
+                    .frame(width: isDraggingDivider ? 2.5 : 2, height: height)
                     .shadow(color: .black.opacity(0.6), radius: 2)
                     .position(x: dividerX, y: height / 2)
+                    .allowsHitTesting(false)
 
                 Circle()
                     .fill(.ultraThinMaterial)
@@ -554,9 +634,14 @@ public struct SplitCompareView: View {
                             .font(.caption.bold())
                             .foregroundStyle(.white)
                     )
-                    .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
+                    .overlay(
+                        Circle().stroke(Color.white, lineWidth: isDraggingDivider ? 2 : 1.5)
+                    )
                     .frame(width: 36, height: 36)
+                    .scaleEffect(isDraggingDivider ? 1.12 : 1.0)
+                    .animation(.easeOut(duration: 0.14), value: isDraggingDivider)
                     .position(x: dividerX, y: height / 2)
+                    .allowsHitTesting(false)
 
                 // 左右角标与常驻退出按钮
                 VStack {
@@ -605,22 +690,101 @@ public struct SplitCompareView: View {
                 }
             }
             .contentShape(Rectangle())
-            .onTapGesture {
+            .onTapGesture(count: 2) {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                    if zoomScale > 1.05 {
+                        zoomScale = 1.0
+                        lastZoomScale = 1.0
+                        panOffset = .zero
+                        lastPanOffset = .zero
+                    } else {
+                        zoomScale = 2.5
+                        lastZoomScale = 2.5
+                        panOffset = .zero
+                        lastPanOffset = .zero
+                    }
+                }
+            }
+            .onTapGesture(count: 1) {
                 onSingleTap?()
             }
             .gesture(
-                DragGesture(minimumDistance: 3)
+                DragGesture(minimumDistance: 4)
                     .onChanged { value in
-                        splitRatio = max(0.05, min(0.95, value.location.x / width))
+                        guard !isPinching else { return }
+                        if activeDragMode == nil {
+                            let startX = value.startLocation.x
+                            let startY = value.startLocation.y
+                            let handleDistance = hypot(startX - dividerX, startY - height / 2)
+                            let hitDivider = abs(startX - dividerX) <= 30 || handleDistance <= 40
+
+                            if zoomScale > 1.01 && !hitDivider {
+                                activeDragMode = .pan
+                                lastPanOffset = effectiveOffset
+                            } else {
+                                activeDragMode = .divider
+                                dragStartDividerX = dividerX
+                                if hitDivider {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.55)
+                                }
+                            }
+                        }
+
+                        switch activeDragMode {
+                        case .divider:
+                            let newX = dragStartDividerX + value.translation.width
+                            splitRatio = max(0.05, min(0.95, newX / width))
+                        case .pan:
+                            let proposed = CGSize(
+                                width: lastPanOffset.width + value.translation.width,
+                                height: lastPanOffset.height + value.translation.height
+                            )
+                            panOffset = clampedOffset(proposed, scale: zoomScale, containerSize: geo.size)
+                        case .none:
+                            break
+                        }
+                    }
+                    .onEnded { _ in
+                        if activeDragMode == .pan {
+                            let settled = clampedOffset(panOffset, scale: zoomScale, containerSize: geo.size)
+                            panOffset = settled
+                            lastPanOffset = settled
+                        }
+                        activeDragMode = nil
                     }
             )
             .simultaneousGesture(
                 MagnificationGesture()
                     .onChanged { value in
-                        zoomScale = max(1.0, min(4.0, lastZoomScale * value))
+                        if !isPinching {
+                            isPinching = true
+                            activeDragMode = nil
+                            lastPanOffset = effectiveOffset
+                        }
+                        let newScale = max(1.0, min(4.0, lastZoomScale * value))
+                        let ratio = newScale / max(lastZoomScale, 1.0)
+                        let scaledOffset = CGSize(
+                            width: lastPanOffset.width * ratio,
+                            height: lastPanOffset.height * ratio
+                        )
+                        zoomScale = newScale
+                        panOffset = clampedOffset(scaledOffset, scale: newScale, containerSize: geo.size)
                     }
                     .onEnded { _ in
-                        lastZoomScale = zoomScale
+                        isPinching = false
+                        if zoomScale <= 1.02 {
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
+                                zoomScale = 1.0
+                                panOffset = .zero
+                            }
+                            lastZoomScale = 1.0
+                            lastPanOffset = .zero
+                        } else {
+                            lastZoomScale = zoomScale
+                            let settled = clampedOffset(panOffset, scale: zoomScale, containerSize: geo.size)
+                            panOffset = settled
+                            lastPanOffset = settled
+                        }
                     }
             )
         }

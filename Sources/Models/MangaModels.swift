@@ -1301,6 +1301,7 @@ public enum ReaderLayoutMode: String, Codable, CaseIterable, Identifiable, Senda
     case verticalWebtoon = "vertical"
     case pagedRTL = "paged_rtl"
     case pagedLTR = "paged_ltr"
+    case pagedVertical = "paged_vertical"
 
     public var id: String { rawValue }
 
@@ -1309,7 +1310,18 @@ public enum ReaderLayoutMode: String, Codable, CaseIterable, Identifiable, Senda
         case .verticalWebtoon: return "条漫滚动"
         case .pagedRTL: return "日漫翻页 (右→左)"
         case .pagedLTR: return "普通翻页 (左→右)"
+        case .pagedVertical: return "上下翻页 (上→下)"
         }
+    }
+
+    /// 是否为垂直方向整页翻页（区别于条漫连续滚动与水平左右翻页）
+    public var isVerticalPaged: Bool {
+        self == .pagedVertical
+    }
+
+    /// 是否为水平方向左右翻页（支持横屏双页对开）
+    public var isHorizontalPaged: Bool {
+        self == .pagedRTL || self == .pagedLTR
     }
 }
 
