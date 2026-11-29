@@ -977,23 +977,25 @@ private struct BookshelfFocusGridCard: View {
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, minHeight: titleBlockHeight, maxHeight: titleBlockHeight, alignment: .topLeading)
 
-            HStack(spacing: isDense ? 2 : 3) {
-                if !isUltraDense {
-                    if !manga.statusText.isEmpty {
-                        BookshelfStatusDotText(statusText: manga.statusText, compact: isDense)
-                    } else if !manga.author.isEmpty {
-                        Text(manga.displayAuthor)
-                            .font(.system(size: isDense ? 9.0 : 10, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                    }
-
-                    Spacer(minLength: isDense ? 2 : 4)
+            HStack(spacing: isUltraDense ? 1.5 : (isDense ? 2 : 3)) {
+                if !manga.statusText.isEmpty {
+                    BookshelfStatusDotText(
+                        statusText: manga.statusText,
+                        compact: isDense,
+                        ultraCompact: isUltraDense
+                    )
+                } else if !manga.author.isEmpty {
+                    Text(manga.displayAuthor)
+                        .font(.system(size: isUltraDense ? 8.5 : (isDense ? 9.0 : 10), weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(isUltraDense ? 0.8 : 0.85)
                 }
 
+                Spacer(minLength: isDense ? 2 : 4)
+
                 Text(rightProgressLabel)
-                    .font(.system(size: isUltraDense ? 9.0 : (isDense ? 9.5 : 10), weight: .semibold))
+                    .font(.system(size: isUltraDense ? 8.5 : (isDense ? 9.5 : 10), weight: .semibold))
                     .monospacedDigit()
                     .foregroundStyle(
                         progress?.isCompleted == true
@@ -1001,11 +1003,8 @@ private struct BookshelfFocusGridCard: View {
                             : (progress != nil ? Color.accentColor : Color.secondary.opacity(0.78))
                     )
                     .lineLimit(1)
+                    .minimumScaleFactor(isUltraDense ? 0.85 : 1.0)
                     .fixedSize(horizontal: true, vertical: false)
-
-                if isUltraDense {
-                    Spacer(minLength: 0)
-                }
             }
             .frame(maxWidth: .infinity, minHeight: isUltraDense ? 12 : 14, alignment: .leading)
         }
@@ -1981,6 +1980,7 @@ private struct BookshelfInlineChapterPill: View {
 private struct BookshelfStatusDotText: View {
     let statusText: String
     var compact: Bool = false
+    var ultraCompact: Bool = false
 
     private var dotColor: Color? {
         if MangaSerialStatusHelper.isOngoingStatus(statusText) {
@@ -1992,18 +1992,40 @@ private struct BookshelfStatusDotText: View {
         return nil
     }
 
+    private var resolvedDisplayText: String {
+        guard ultraCompact else { return statusText }
+        if MangaSerialStatusHelper.isOngoingStatus(statusText) {
+            return "连载"
+        }
+        if MangaSerialStatusHelper.isCompletedStatus(statusText) {
+            return "完结"
+        }
+        if statusText.contains("单行本") {
+            return "单本"
+        }
+        return statusText
+    }
+
+    private var dotSize: CGFloat {
+        ultraCompact ? 3.5 : (compact ? 4 : 5)
+    }
+
+    private var fontSize: CGFloat {
+        ultraCompact ? 8.5 : (compact ? 9.0 : 10.5)
+    }
+
     var body: some View {
-        HStack(spacing: compact ? 2.5 : 4) {
+        HStack(spacing: ultraCompact ? 2.0 : (compact ? 2.5 : 4)) {
             if let dotColor {
                 Circle()
                     .fill(dotColor)
-                    .frame(width: compact ? 4 : 5, height: compact ? 4 : 5)
+                    .frame(width: dotSize, height: dotSize)
             }
-            Text(statusText)
-                .font(.system(size: compact ? 9.0 : 10.5, weight: .medium))
+            Text(resolvedDisplayText)
+                .font(.system(size: fontSize, weight: .medium))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-                .minimumScaleFactor(compact ? 0.85 : 1.0)
+                .minimumScaleFactor(ultraCompact ? 0.80 : (compact ? 0.85 : 1.0))
         }
     }
 }

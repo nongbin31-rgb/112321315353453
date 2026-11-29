@@ -1728,9 +1728,10 @@ public class ReaderBackgroundContainerView: UIView {
 public enum TexturePhaseAnchor: Equatable, Sendable {
     /// 绑定当前视图自身坐标系（默认）：翻页、滚动、缩放时纹理严格贴合漫画纸面同步移动
     case local
-    /// 绑定指定命名内容坐标系（如条漫 ScrollView 内部 LazyVStack）：
-    /// 纹理随滚动内容一起移动，同时保证多张条漫切片拼接处 100% 无缝相位衔接
+    /// 绑定指定命名内容坐标系（向后兼容保留）
     case namedSpace(String)
+    /// 纯数值确定性尺寸与纵向偏移（零 GeometryReader、零跨层几何订阅，专供条漫 LazyVStack 根除触底重排死锁）
+    case deterministicOffset(width: CGFloat, height: CGFloat, offsetY: CGFloat)
 }
 
 // MARK: - 阅读器当前缩放倍率环境键（驱动条漫/SwiftUI 纸纹双层细节 Mipmap 平滑交叉过渡）
@@ -1853,152 +1854,169 @@ public struct PaperTextureOverlayView: View {
                     .allowsHitTesting(false)
                 }
 
+            case .deterministicOffset(let viewW, let viewH, let offsetY):
+                if viewW > 0, viewH > 0 {
+                    phaseShiftedTextureContent(
+                        img: img,
+                        mip: mip,
+                        clampedTint: clampedTint,
+                        viewW: viewW,
+                        viewH: viewH,
+                        originX: 0,
+                        originY: offsetY
+                    )
+                    .allowsHitTesting(false)
+                }
+
             case .namedSpace(let spaceName):
-                if texture.usesFineTilePattern {
-                    let tileW = max(img.size.width, 64.0)
-                    let tileH = max(img.size.height, 64.0)
-                    GeometryReader { proxy in
-                        let viewW = proxy.size.width
-                        let viewH = proxy.size.height
-                        if viewW > 0, viewH > 0 {
-                            let contentFrame = proxy.frame(in: .named(spaceName))
-                            let phaseX = Self.positiveModulo(contentFrame.minX, divisor: tileW)
-                            let phaseY = Self.positiveModulo(contentFrame.minY, divisor: tileH)
-
-                            ZStack {
-                                Color.clear
-                                    .frame(width: viewW, height: viewH)
-                                    .overlay(alignment: .topLeading) {
-                                        Image(uiImage: img)
-                                            .interpolation(.none)
-                                            .resizable(resizingMode: .tile)
-                                            .frame(width: viewW + tileW * 2.0, height: viewH + tileH * 2.0)
-                                            .offset(x: -phaseX, y: -phaseY)
-                                    }
-                                    .clipped()
-                                    .opacity(mip.coarse)
-                                    .blendMode(.multiply)
-
-                                if mip.fine > 0.005,
-                                   let fineImg = ReaderTextureCache.shared.fineDetailTextureImage(
-                                       for: texture,
-                                       grainDensity: grainDensity
-                                   ) {
-                                    let fineTileW = max(fineImg.size.width, 32.0)
-                                    let fineTileH = max(fineImg.size.height, 32.0)
-                                    let finePhaseX = Self.positiveModulo(contentFrame.minX, divisor: fineTileW)
-                                    let finePhaseY = Self.positiveModulo(contentFrame.minY, divisor: fineTileH)
-
-                                    Color.clear
-                                        .frame(width: viewW, height: viewH)
-                                        .overlay(alignment: .topLeading) {
-                                            Image(uiImage: fineImg)
-                                                .interpolation(.none)
-                                                .resizable(resizingMode: .tile)
-                                                .frame(width: viewW + fineTileW * 2.0, height: viewH + fineTileH * 2.0)
-                                                .offset(x: -finePhaseX, y: -finePhaseY)
-                                        }
-                                        .clipped()
-                                        .opacity(mip.fine)
-                                        .blendMode(.multiply)
-                                }
-                            }
-                        }
+                GeometryReader { proxy in
+                    let viewW = proxy.size.width
+                    let viewH = proxy.size.height
+                    if viewW > 0, viewH > 0 {
+                        let contentFrame = proxy.frame(in: .named(spaceName))
+                        phaseShiftedTextureContent(
+                            img: img,
+                            mip: mip,
+                            clampedTint: clampedTint,
+                            viewW: viewW,
+                            viewH: viewH,
+                            originX: contentFrame.minX,
+                            originY: contentFrame.minY
+                        )
                     }
-                    .allowsHitTesting(false)
-                } else if texture.usesOriginalAspectFillOverlay {
-                    // 条漫无限长滚动模式：
-                    // 1. 使用按单页全屏 AspectFill 原图比例无损裁切生成的 3x Retina 高清无缝切片，常态下颗粒大小与单页 1:1 严格一致；
-                    // 2. 双指/双击放大条漫时保持固定平铺周期与相位，颗粒紧贴纸面随画面自然同步放大，绝不漂移或游动。
-                    let refSize = validReferenceSize() ?? fallbackScreenSize()
-                    let tileImg = ReaderTextureCache.shared.highResWebtoonSeamlessTileImage(
-                        for: texture,
-                        referenceSize: refSize
-                    ) ?? img
-                    let tileW = max(tileImg.size.width, 64.0)
-                    let tileH = max(tileImg.size.height, 64.0)
+                }
+                .allowsHitTesting(false)
+            }
+        }
+    }
 
-                    GeometryReader { proxy in
-                        let viewW = proxy.size.width
-                        let viewH = proxy.size.height
-                        if viewW > 0, viewH > 0 {
-                            let contentFrame = proxy.frame(in: .named(spaceName))
-                            let phaseX = Self.positiveModulo(contentFrame.minX, divisor: tileW)
-                            let phaseY = Self.positiveModulo(contentFrame.minY, divisor: tileH)
+    @ViewBuilder
+    private func phaseShiftedTextureContent(
+        img: UIImage,
+        mip: (coarse: Double, fine: Double),
+        clampedTint: Double,
+        viewW: CGFloat,
+        viewH: CGFloat,
+        originX: CGFloat,
+        originY: CGFloat
+    ) -> some View {
+        if texture.usesFineTilePattern {
+            let tileW = max(img.size.width, 64.0)
+            let tileH = max(img.size.height, 64.0)
+            let phaseX = Self.positiveModulo(originX, divisor: tileW)
+            let phaseY = Self.positiveModulo(originY, divisor: tileH)
 
-                            Color.clear
-                                .frame(width: viewW, height: viewH)
-                                .overlay(alignment: .topLeading) {
-                                    Image(uiImage: tileImg)
-                                        .interpolation(.medium)
-                                        .resizable(resizingMode: .tile)
-                                        .frame(width: viewW + tileW * 2.0, height: viewH + tileH * 2.0)
-                                        .offset(x: -phaseX, y: -phaseY)
-                                }
-                                .clipped()
-                                .opacity(mip.coarse)
-                                .blendMode(.multiply)
-                        }
+            ZStack {
+                Color.clear
+                    .frame(width: viewW, height: viewH)
+                    .overlay(alignment: .topLeading) {
+                        Image(uiImage: img)
+                            .interpolation(.none)
+                            .resizable(resizingMode: .tile)
+                            .frame(width: viewW + tileW * 2.0, height: viewH + tileH * 2.0)
+                            .offset(x: -phaseX, y: -phaseY)
                     }
-                    .allowsHitTesting(false)
-                } else {
-                    let tileImg = ReaderTextureCache.shared.seamlessDenseTileImage(for: texture) ?? img
-                    let neutralTileImg = clampedTint < 0.999 ? ReaderTextureCache.shared.seamlessNeutralDenseTileImage(for: texture) : nil
-                    let tileW: CGFloat = max(tileImg.size.width, 64.0)
-                    let tileH: CGFloat = max(tileImg.size.height, 64.0)
-                    GeometryReader { proxy in
-                        let viewW = proxy.size.width
-                        let viewH = proxy.size.height
-                        if viewW > 0, viewH > 0 {
-                            let contentFrame = proxy.frame(in: .named(spaceName))
+                    .clipped()
+                    .opacity(mip.coarse)
+                    .blendMode(.multiply)
 
-                            let phaseX = Self.positiveModulo(contentFrame.minX, divisor: tileW)
-                            let phaseY = Self.positiveModulo(contentFrame.minY, divisor: tileH)
+                if mip.fine > 0.005,
+                   let fineImg = ReaderTextureCache.shared.fineDetailTextureImage(
+                       for: texture,
+                       grainDensity: grainDensity
+                   ) {
+                    let fineTileW = max(fineImg.size.width, 32.0)
+                    let fineTileH = max(fineImg.size.height, 32.0)
+                    let finePhaseX = Self.positiveModulo(originX, divisor: fineTileW)
+                    let finePhaseY = Self.positiveModulo(originY, divisor: fineTileH)
 
-                            ZStack {
-                                Color.clear
-                                    .frame(width: viewW, height: viewH)
-                                    .overlay(alignment: .topLeading) {
-                                        bitmapTileContent(
-                                            neutralTile: neutralTileImg,
-                                            coloredTile: tileImg,
-                                            clampedTint: clampedTint,
-                                            isolateDualTint: false
-                                        )
-                                        .frame(width: viewW + tileW * 2.0, height: viewH + tileH * 2.0)
-                                        .offset(x: -phaseX, y: -phaseY)
-                                    }
-                                    .clipped()
-                                    .opacity(mip.coarse)
-                                    .blendMode(.multiply)
-
-                                if mip.fine > 0.005,
-                                   let fineImg = ReaderTextureCache.shared.fineDetailTextureImage(
-                                       for: texture,
-                                       grainDensity: grainDensity
-                                   ) {
-                                    let fineTileW = max(fineImg.size.width, 32.0)
-                                    let fineTileH = max(fineImg.size.height, 32.0)
-                                    let finePhaseX = Self.positiveModulo(contentFrame.minX, divisor: fineTileW)
-                                    let finePhaseY = Self.positiveModulo(contentFrame.minY, divisor: fineTileH)
-
-                                    Color.clear
-                                        .frame(width: viewW, height: viewH)
-                                        .overlay(alignment: .topLeading) {
-                                            Image(uiImage: fineImg)
-                                                .interpolation(.medium)
-                                                .resizable(resizingMode: .tile)
-                                                .frame(width: viewW + fineTileW * 2.0, height: viewH + fineTileH * 2.0)
-                                                .offset(x: -finePhaseX, y: -finePhaseY)
-                                        }
-                                        .clipped()
-                                        .opacity(mip.fine)
-                                        .blendMode(.multiply)
-                                }
-                            }
+                    Color.clear
+                        .frame(width: viewW, height: viewH)
+                        .overlay(alignment: .topLeading) {
+                            Image(uiImage: fineImg)
+                                .interpolation(.none)
+                                .resizable(resizingMode: .tile)
+                                .frame(width: viewW + fineTileW * 2.0, height: viewH + fineTileH * 2.0)
+                                .offset(x: -finePhaseX, y: -finePhaseY)
                         }
+                        .clipped()
+                        .opacity(mip.fine)
+                        .blendMode(.multiply)
+                }
+            }
+        } else if texture.usesOriginalAspectFillOverlay {
+            // 条漫无限长滚动模式：
+            // 1. 使用按单页全屏 AspectFill 原图比例无损裁切生成的 3x Retina 高清无缝切片，常态下颗粒大小与单页 1:1 严格一致；
+            // 2. 双指/双击放大条漫时保持固定平铺周期与相位，颗粒紧贴纸面随画面自然同步放大，绝不漂移或游动。
+            let refSize = validReferenceSize() ?? fallbackScreenSize()
+            let tileImg = ReaderTextureCache.shared.highResWebtoonSeamlessTileImage(
+                for: texture,
+                referenceSize: refSize
+            ) ?? img
+            let tileW = max(tileImg.size.width, 64.0)
+            let tileH = max(tileImg.size.height, 64.0)
+            let phaseX = Self.positiveModulo(originX, divisor: tileW)
+            let phaseY = Self.positiveModulo(originY, divisor: tileH)
+
+            Color.clear
+                .frame(width: viewW, height: viewH)
+                .overlay(alignment: .topLeading) {
+                    Image(uiImage: tileImg)
+                        .interpolation(.medium)
+                        .resizable(resizingMode: .tile)
+                        .frame(width: viewW + tileW * 2.0, height: viewH + tileH * 2.0)
+                        .offset(x: -phaseX, y: -phaseY)
+                }
+                .clipped()
+                .opacity(mip.coarse)
+                .blendMode(.multiply)
+        } else {
+            let tileImg = ReaderTextureCache.shared.seamlessDenseTileImage(for: texture) ?? img
+            let neutralTileImg = clampedTint < 0.999 ? ReaderTextureCache.shared.seamlessNeutralDenseTileImage(for: texture) : nil
+            let tileW: CGFloat = max(tileImg.size.width, 64.0)
+            let tileH: CGFloat = max(tileImg.size.height, 64.0)
+            let phaseX = Self.positiveModulo(originX, divisor: tileW)
+            let phaseY = Self.positiveModulo(originY, divisor: tileH)
+
+            ZStack {
+                Color.clear
+                    .frame(width: viewW, height: viewH)
+                    .overlay(alignment: .topLeading) {
+                        bitmapTileContent(
+                            neutralTile: neutralTileImg,
+                            coloredTile: tileImg,
+                            clampedTint: clampedTint,
+                            isolateDualTint: false
+                        )
+                        .frame(width: viewW + tileW * 2.0, height: viewH + tileH * 2.0)
+                        .offset(x: -phaseX, y: -phaseY)
                     }
-                    .allowsHitTesting(false)
+                    .clipped()
+                    .opacity(mip.coarse)
+                    .blendMode(.multiply)
+
+                if mip.fine > 0.005,
+                   let fineImg = ReaderTextureCache.shared.fineDetailTextureImage(
+                       for: texture,
+                       grainDensity: grainDensity
+                   ) {
+                    let fineTileW = max(fineImg.size.width, 32.0)
+                    let fineTileH = max(fineImg.size.height, 32.0)
+                    let finePhaseX = Self.positiveModulo(originX, divisor: fineTileW)
+                    let finePhaseY = Self.positiveModulo(originY, divisor: fineTileH)
+
+                    Color.clear
+                        .frame(width: viewW, height: viewH)
+                        .overlay(alignment: .topLeading) {
+                            Image(uiImage: fineImg)
+                                .interpolation(.medium)
+                                .resizable(resizingMode: .tile)
+                                .frame(width: viewW + fineTileW * 2.0, height: viewH + fineTileH * 2.0)
+                                .offset(x: -finePhaseX, y: -finePhaseY)
+                        }
+                        .clipped()
+                        .opacity(mip.fine)
+                        .blendMode(.multiply)
                 }
             }
         }

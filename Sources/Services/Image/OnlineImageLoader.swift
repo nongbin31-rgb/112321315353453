@@ -1,6 +1,41 @@
 import CryptoKit
 import Foundation
+import ImageIO
 import UIKit
+
+/// 轻量级线程安全图片尺寸注册表（仅占数 KB 内存，跨内存警告持久保留，消除条漫未上屏页面的高度跳变）
+private final class SendableDimensionCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String: CGSize] = [:]
+    private let maxEntries: Int
+
+    init(maxEntries: Int = 4096) {
+        self.maxEntries = maxEntries
+    }
+
+    func size(forKey key: String) -> CGSize? {
+        lock.lock()
+        let val = storage[key]
+        lock.unlock()
+        return val
+    }
+
+    func record(_ size: CGSize, forKey key: String) {
+        guard size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite else { return }
+        lock.lock()
+        if storage.count >= maxEntries && storage[key] == nil {
+            storage.removeAll(keepingCapacity: true)
+        }
+        storage[key] = size
+        lock.unlock()
+    }
+
+    func removeAll() {
+        lock.lock()
+        storage.removeAll()
+        lock.unlock()
+    }
+}
 
 /// 线程安全图片内存缓存封装（支持在 actor 的 nonisolated 同步快路径中零锁访问 NSCache）
 private final class SendableImageCache: @unchecked Sendable {
@@ -123,6 +158,8 @@ public actor OnlineImageLoader {
         return SendableImageCache(countLimit: 40, totalCostLimit: limit)
     }()
 
+    private let dimensionCache = SendableDimensionCache(maxEntries: 4096)
+
     private let diskDirectory: URL
     private let offlineImagesDirectory: URL
     private var inFlightEntries: [String: InFlightImageEntry] = [:]
@@ -150,12 +187,13 @@ public actor OnlineImageLoader {
         let identityKey = normalizedCacheKey(for: urlString)
         let cacheKey = identityKey as NSString
         if let memImage = memoryCache.object(forKey: cacheKey) {
+            dimensionCache.record(memImage.size, forKey: identityKey)
             return memImage
         }
 
         if urlString.hasPrefix("synthetic://") {
             let synthetic = Self.renderSyntheticMangaImage(urlString: urlString)
-            memoryCache.setObject(synthetic, forKey: cacheKey, cost: Self.memoryCost(of: synthetic))
+            storeInMemoryCache(synthetic, forIdentityKey: identityKey, cost: Self.memoryCost(of: synthetic))
             return synthetic
         }
 
@@ -173,7 +211,7 @@ public actor OnlineImageLoader {
             guard let localImage = rendered else {
                 throw MangaSourceError.decodingFailed("本地漫画页面读取失败")
             }
-            memoryCache.setObject(localImage, forKey: cacheKey, cost: Self.memoryCost(of: localImage))
+            storeInMemoryCache(localImage, forIdentityKey: identityKey, cost: Self.memoryCost(of: localImage))
             return localImage
         }
 
@@ -198,7 +236,7 @@ public actor OnlineImageLoader {
         try Task.checkCancellation()
         if let cachedDiskResult {
             let cost = max(cachedDiskResult.byteCount, Self.memoryCost(of: cachedDiskResult.image))
-            memoryCache.setObject(cachedDiskResult.image, forKey: cacheKey, cost: cost)
+            storeInMemoryCache(cachedDiskResult.image, forIdentityKey: identityKey, cost: cost)
             return cachedDiskResult.image
         }
 
@@ -285,7 +323,7 @@ public actor OnlineImageLoader {
         result: Result<UIImage, Error>
     ) {
         if case .success(let image) = result {
-            memoryCache.setObject(image, forKey: key as NSString, cost: Self.memoryCost(of: image))
+            storeInMemoryCache(image, forIdentityKey: key, cost: Self.memoryCost(of: image))
         }
         if inFlightEntries[key] === entry {
             inFlightEntries.removeValue(forKey: key)
@@ -307,13 +345,19 @@ public actor OnlineImageLoader {
         }
     }
 
-    /// 仅清空原图内存缓存（保留磁盘缓存，供系统内存警告联动调用）
+    private nonisolated func storeInMemoryCache(_ image: UIImage, forIdentityKey identityKey: String, cost: Int) {
+        dimensionCache.record(image.size, forKey: identityKey)
+        memoryCache.setObject(image, forKey: identityKey as NSString, cost: cost)
+    }
+
+    /// 仅清空原图内存缓存（保留磁盘缓存与极轻量尺寸注册表，供系统内存警告联动调用）
     public func clearMemoryCache() {
         memoryCache.removeAllObjects()
     }
 
     public func clearAllCache() {
         memoryCache.removeAllObjects()
+        dimensionCache.removeAll()
         try? FileManager.default.removeItem(at: diskDirectory)
         try? FileManager.default.createDirectory(at: diskDirectory, withIntermediateDirectories: true)
         Task { @MainActor in
@@ -324,25 +368,76 @@ public actor OnlineImageLoader {
     /// 同步零 IO 内存缓存查询（专供主线程 Slot 快路径与预载入调度使用）
     public nonisolated func cachedMemoryImage(for urlString: String) -> UIImage? {
         let identityKey = normalizedCacheKey(for: urlString)
-        return memoryCache.object(forKey: identityKey as NSString)
+        if let img = memoryCache.object(forKey: identityKey as NSString) {
+            dimensionCache.record(img.size, forKey: identityKey)
+            return img
+        }
+        return nil
+    }
+
+    /// 同步零 IO 获取已知图片尺寸（纯内存 O(1) 查询，覆盖 L1 预载、已浏览释放页及后台文件头探测结果）
+    public nonisolated func cachedImageSize(for urlString: String) -> CGSize? {
+        let identityKey = normalizedCacheKey(for: urlString)
+        if let known = dimensionCache.size(forKey: identityKey) {
+            return known
+        }
+        if let mem = memoryCache.object(forKey: identityKey as NSString) {
+            dimensionCache.record(mem.size, forKey: identityKey)
+            return mem.size
+        }
+        return nil
+    }
+
+    /// 后台批量探测已落盘（离线下载 / 临时磁盘缓存）图片的真实像素宽高（仅读 ImageIO 文件头，零位图解码开销）
+    public nonisolated func warmUpDiskCachedDimensions(for urls: [String]) {
+        for rawURL in urls {
+            if Task.isCancelled { return }
+            let identityKey = normalizedCacheKey(for: rawURL)
+            if dimensionCache.size(forKey: identityKey) != nil {
+                continue
+            }
+            guard let fileURL = cachedDiskFileURL(for: rawURL),
+                  let probed = Self.probeImageHeaderSize(at: fileURL) else {
+                continue
+            }
+            dimensionCache.record(probed, forKey: identityKey)
+        }
+    }
+
+    private nonisolated static func probeImageHeaderSize(at fileURL: URL) -> CGSize? {
+        let options: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithURL(fileURL as CFURL, options as CFDictionary),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, options as CFDictionary) as? [CFString: Any],
+              let w = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
+              let h = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue,
+              w > 0, h > 0 else {
+            return nil
+        }
+        let orientation = (props[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+        // EXIF orientation 5..8 表示宽高旋转互换
+        if (5...8).contains(orientation) {
+            return CGSize(width: h, height: w)
+        }
+        return CGSize(width: w, height: h)
     }
 
     /// 同步快速获取已缓存的图片（优先内存，次选离线下载目录，再次临时磁盘）
     public nonisolated func cachedImage(for urlString: String) -> UIImage? {
         let identityKey = normalizedCacheKey(for: urlString)
         if let memoryImage = memoryCache.object(forKey: identityKey as NSString) {
+            dimensionCache.record(memoryImage.size, forKey: identityKey)
             return memoryImage
         }
         let offlineURL = offlineFileURL(for: identityKey)
         if let offlineData = try? Data(contentsOf: offlineURL), let offlineImage = UIImage(data: offlineData) {
             let cost = max(offlineData.count, Self.memoryCost(of: offlineImage))
-            memoryCache.setObject(offlineImage, forKey: identityKey as NSString, cost: cost)
+            storeInMemoryCache(offlineImage, forIdentityKey: identityKey, cost: cost)
             return offlineImage
         }
         let diskURL = diskFileURL(for: identityKey)
         if let diskData = try? Data(contentsOf: diskURL), let diskImage = UIImage(data: diskData) {
             let cost = max(diskData.count, Self.memoryCost(of: diskImage))
-            memoryCache.setObject(diskImage, forKey: identityKey as NSString, cost: cost)
+            storeInMemoryCache(diskImage, forIdentityKey: identityKey, cost: cost)
             return diskImage
         }
         return nil

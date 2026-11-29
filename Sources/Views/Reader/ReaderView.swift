@@ -1,5 +1,12 @@
 import SwiftUI
 
+/// 非响应式预览图引用容器（避免条漫滑过每一页更新预览图时触发整个 ReaderView 与 ForEach 重求值）
+@MainActor
+private final class PreviewImageHolder {
+    var image: UIImage?
+    nonisolated init() {}
+}
+
 /// 条漫单页实测高宽比缓存（非响应式引用容器：避免每加载一张图片触发整个 ReaderView / LazyVStack 全量重绘）
 @MainActor
 private final class WebtoonAspectRatioCache {
@@ -11,6 +18,21 @@ private final class WebtoonAspectRatioCache {
         ratios[pageID]
     }
 
+    func resolvedRatio(for page: MangaPage) -> CGFloat? {
+        if let cached = ratios[page.id], cached > 0 {
+            return cached
+        }
+        if let knownSize = OnlineImageLoader.shared.cachedImageSize(for: page.imageURL),
+           knownSize.width > 0, knownSize.height > 0 {
+            let aspect = knownSize.height / knownSize.width
+            if aspect.isFinite, aspect > 0 {
+                ratios[page.id] = aspect
+                return aspect
+            }
+        }
+        return nil
+    }
+
     func record(pageID: String, imageSize: CGSize) {
         guard imageSize.width > 0, imageSize.height > 0 else { return }
         let aspect = imageSize.height / imageSize.width
@@ -20,6 +42,30 @@ private final class WebtoonAspectRatioCache {
 
     func clear() {
         ratios.removeAll()
+    }
+
+    func pageHeight(for page: MangaPage, contentWidth: CGFloat, scale: CGFloat) -> CGFloat {
+        guard contentWidth > 0 else { return 480 }
+        if let ratio = resolvedRatio(for: page), ratio > 0 {
+            return Self.alignedHeight(contentWidth: contentWidth, aspectRatio: ratio, scale: scale)
+        }
+        return max(480, ceil(contentWidth * 1.35))
+    }
+
+    /// 纯数值累加前序页面高度，为条漫纸纹提供确定性纵向相位（彻底免除子 Cell 内 GeometryReader(.named) 布局环路）
+    func cumulativeOffsetY(
+        beforePageIndex targetIndex: Int,
+        pages: [MangaPage],
+        contentWidth: CGFloat,
+        scale: CGFloat
+    ) -> CGFloat {
+        guard targetIndex > 0, contentWidth > 0, !pages.isEmpty else { return 0 }
+        let upperBound = min(targetIndex, pages.count)
+        var sum: CGFloat = 0
+        for idx in 0..<upperBound {
+            sum += pageHeight(for: pages[idx], contentWidth: contentWidth, scale: scale)
+        }
+        return sum
     }
 
     /// 占位高度与真实图片渲染高度共享同一物理像素对齐公式，确保占位/实图切换 0 像素高度跳变
@@ -54,6 +100,136 @@ private final class ReaderPageSlot: ObservableObject {
     private var loadGeneration: UInt64 = 0
     private var isCurrentlyVisible = false
     private var pendingReleaseTask: Task<Void, Never>?
+
+    init() {}
+
+    /// 同步零 IO 内存预热构造：若 L1/L2 已将原图或超分图载入内存，第 0 帧直接上屏真实高度图片，
+    /// 彻底消灭「先按 530pt 假占位排版 → 下一帧突变为真实高度」造成的触底布局震荡。
+    init(
+        page: MangaPage,
+        config: ImageUpscalerConfig,
+        isEnabled: Bool,
+        filterConfig: ImageFilterConfig
+    ) {
+        primeFromMemoryCacheIfAvailable(
+            page: page,
+            config: config,
+            isEnabled: isEnabled,
+            filterConfig: filterConfig
+        )
+    }
+
+    @discardableResult
+    func primeFromMemoryCacheIfAvailable(
+        page: MangaPage,
+        config: ImageUpscalerConfig,
+        isEnabled: Bool,
+        filterConfig: ImageFilterConfig
+    ) -> Bool {
+        if let knownSize = OnlineImageLoader.shared.cachedImageSize(for: page.imageURL),
+           knownSize.width > 0, knownSize.height > 0 {
+            let ratio = knownSize.height / knownSize.width
+            if ratio.isFinite, ratio > 0 {
+                self.lastMeasuredAspectRatio = ratio
+                self.lastMeasuredURL = page.imageURL
+            }
+        }
+
+        guard let memOriginal = OnlineImageLoader.shared.cachedMemoryImage(for: page.imageURL) else {
+            return false
+        }
+
+        recordAspectRatioIfValid(from: memOriginal, for: page.imageURL)
+        self.currentLoadedURL = page.imageURL
+        let targetFilterSig = filterConfig.cacheSignature
+        let origSize = Self.pixelSize(of: memOriginal)
+
+        if !isEnabled {
+            let filterKey = ImageFilterPipeline.cacheKey(
+                pageURL: page.imageURL,
+                upscalerConfig: nil,
+                isUpscaled: false
+            )
+            let fastDisplay = filterConfig.hasActiveFilters
+                ? ImageFilterPipeline.shared.cachedImage(cacheKey: filterKey, config: filterConfig)
+                : memOriginal
+            guard let fastDisplay else { return false }
+
+            self.originalImage = memOriginal
+            self.processed = ProcessedPageImage(
+                image: memOriginal,
+                originalSize: origSize,
+                outputSize: origSize,
+                elapsedMs: 0,
+                appliedModel: nil
+            )
+            self.lastIsEnabled = false
+            self.lastAppliedConfig = nil
+            self.lastAppliedFilterSignature = targetFilterSig
+            self.errorMessage = nil
+            self.isLoading = false
+            self.isUpscaling = false
+            self.upscaleProgress = ""
+            self.displayImage = fastDisplay
+            return true
+        }
+
+        if let memUpscaled = PageUpscalerPipeline.shared.cachedImage(
+            pageKey: page.imageURL,
+            config: config
+        ) {
+            let filterKey = ImageFilterPipeline.cacheKey(
+                pageURL: page.imageURL,
+                upscalerConfig: config,
+                isUpscaled: true
+            )
+            let fastDisplay = filterConfig.hasActiveFilters
+                ? ImageFilterPipeline.shared.cachedImage(cacheKey: filterKey, config: filterConfig)
+                : memUpscaled
+            if let fastDisplay {
+                self.originalImage = memOriginal
+                self.processed = ProcessedPageImage(
+                    image: memUpscaled,
+                    originalSize: origSize,
+                    outputSize: Self.pixelSize(of: memUpscaled),
+                    elapsedMs: 0,
+                    appliedModel: config.model,
+                    notice: "命中缓存"
+                )
+                self.lastIsEnabled = true
+                self.lastAppliedConfig = config
+                self.lastAppliedFilterSignature = targetFilterSig
+                self.errorMessage = nil
+                self.isLoading = false
+                self.isUpscaling = false
+                self.upscaleProgress = ""
+                self.displayImage = fastDisplay
+                return true
+            }
+        }
+
+        let rawFilterKey = ImageFilterPipeline.cacheKey(
+            pageURL: page.imageURL,
+            upscalerConfig: nil,
+            isUpscaled: false
+        )
+        let baselineDisplay = filterConfig.hasActiveFilters
+            ? ImageFilterPipeline.shared.cachedImage(cacheKey: rawFilterKey, config: filterConfig)
+            : memOriginal
+        if let baselineDisplay {
+            self.originalImage = memOriginal
+            self.processed = nil
+            self.lastIsEnabled = nil
+            self.lastAppliedConfig = nil
+            self.lastAppliedFilterSignature = nil
+            self.errorMessage = nil
+            self.isLoading = false
+            self.isUpscaling = false
+            self.upscaleProgress = ""
+            self.displayImage = baselineDisplay
+        }
+        return false
+    }
 
     func markVisible() {
         isCurrentlyVisible = true
@@ -373,18 +549,8 @@ private final class ReaderPageSlot: ObservableObject {
         }
         self.lastAppliedFilterSignature = targetFilterSig
 
-        // 命中预热缓存时零闪烁直出；仅现场等待超分完成后播放平滑淡入（色调完全一致，仅清晰度由 1x 柔和过渡到 2x）
-        let shouldAnimateTransition = transitionAfterUpscaled
-            && result.appliedModel != nil
-            && result.notice != "命中缓存"
-            && result.elapsedMs > 0
-        if shouldAnimateTransition {
-            withAnimation(.easeInOut(duration: 0.35)) {
-                self.displayImage = finalImage
-            }
-        } else {
-            self.displayImage = finalImage
-        }
+        // 条漫长列表中禁止用 withAnimation 包裹 displayImage 替换，防止隐式动画扩散至 LazyVStack 容器高度导致触底重排
+        self.displayImage = finalImage
     }
 
     private static func pixelSize(of image: UIImage) -> CGSize {
@@ -444,6 +610,8 @@ public struct ReaderView: View {
     @State private var isCompareMode = false
     @State private var currentHUDText = ""
     @State private var capturedPreviewImage: UIImage?
+    @State private var previewImageHolder = PreviewImageHolder()
+    @State private var dimensionWarmupTask: Task<Void, Never>? = nil
     @State private var activeLayoutMode: ReaderLayoutMode = .verticalWebtoon
     @State private var hasInitializedLayout = false
     @StateObject private var preloader = ReaderPreloadCoordinator()
@@ -677,6 +845,8 @@ public struct ReaderView: View {
             webtoonPageIndexDebounceTask = nil
             progressPersistDebounceTask?.cancel()
             progressPersistDebounceTask = nil
+            dimensionWarmupTask?.cancel()
+            dimensionWarmupTask = nil
             preloader.cancelAll()
             thumbnailStore.cancelHoverPrefetch()
             if !pages.isEmpty {
@@ -695,7 +865,7 @@ public struct ReaderView: View {
         .onChange(of: currentPageIndex) { newIndex in
             if pages.indices.contains(newIndex),
                let cached = OnlineImageLoader.shared.cachedMemoryImage(for: pages[newIndex].imageURL) {
-                capturedPreviewImage = cached
+                recordPreviewImage(cached)
             }
             if let anchor = returnAnchorPageIndex {
                 if newIndex == anchor {
@@ -756,14 +926,18 @@ public struct ReaderView: View {
                 soundEnabled: $store.pageTurnSoundEnabled,
                 showSpineShadow: $store.showSpineShadowInCurl,
                 onOpenAdvancedConfig: {
-                    capturedPreviewImage = resolveCurrentImageForPreview()
+                    let preview = resolveCurrentImageForPreview()
+                    previewImageHolder.image = preview
+                    capturedPreviewImage = preview
                     showUpscalerSheet = false
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                         showConfigPreviewSheet = true
                     }
                 },
                 onOpenImageFilter: {
-                    capturedPreviewImage = resolveCurrentImageForPreview()
+                    let preview = resolveCurrentImageForPreview()
+                    previewImageHolder.image = preview
+                    capturedPreviewImage = preview
                     showUpscalerSheet = false
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                         showImageFilterSheet = true
@@ -843,9 +1017,24 @@ public struct ReaderView: View {
         }
     }
 
+    private var usesImmersiveReaderBackdrop: Bool {
+        store.preferredReaderBackground == .immersive
+            || (store.preferredReaderBackground == .texture
+                && store.readerTextureTarget == .imageOnly
+                && store.readerImageOnlyBackdrop == .immersive)
+    }
+
+    private func recordPreviewImage(_ image: UIImage) {
+        previewImageHolder.image = image
+        if usesImmersiveReaderBackdrop {
+            capturedPreviewImage = image
+        }
+    }
+
     private var immersiveBackdropView: some View {
         GeometryReader { geo in
             let bgImg = capturedPreviewImage
+                ?? previewImageHolder.image
                 ?? (pages.indices.contains(currentPageIndex)
                     ? OnlineImageLoader.shared.cachedImage(for: pages[currentPageIndex].imageURL)
                     : nil)
@@ -914,6 +1103,7 @@ public struct ReaderView: View {
                                 ForEach(pages) { page in
                                     VerticalMangaPageCell(
                                         page: page,
+                                        allPages: pages,
                                         contentWidth: contentWidth,
                                         config: store.upscalerConfig,
                                         isEnabled: store.enableImageUpscaler,
@@ -926,7 +1116,6 @@ public struct ReaderView: View {
                                         textureGrainDensity: store.readerClassicGrainDensity,
                                         textureTarget: store.readerTextureTarget,
                                         imageOnlyBackdrop: store.readerImageOnlyBackdrop,
-                                        texturePhaseAnchor: .namedSpace("webtoon_scroll_content"),
                                         textureReferenceSize: geo.size,
                                         aspectCache: webtoonAspectCache,
                                         onStatusUpdate: { text in
@@ -937,7 +1126,7 @@ public struct ReaderView: View {
                                         onImageLoaded: { img in
                                             webtoonAspectCache.record(pageID: page.id, imageSize: img.size)
                                             if page.index == currentPageIndex {
-                                                capturedPreviewImage = img
+                                                recordPreviewImage(img)
                                             }
                                             checkAspectRatioIfUndetermined(with: img.size)
                                         },
@@ -960,9 +1149,8 @@ public struct ReaderView: View {
                                     .frame(height: bottomBufferHeight)
                                     .id("webtoon_bottom_spacer")
                             }
-                            .coordinateSpace(name: "webtoon_scroll_content")
-                            .background(WebtoonScrollIndicatorSyncView(showsIndicator: showsSystemIndicator))
                         }
+                        .background(WebtoonScrollIndicatorSyncView(showsIndicator: showsSystemIndicator))
                         .id("webtoon_scroll_\(currentChapter.id)")
                         .onAppear {
                             if isRestoringInitialPage && currentPageIndex > 0 {
@@ -1028,7 +1216,7 @@ public struct ReaderView: View {
                         }
                     }
                     if loadedPage.index == currentPageIndex {
-                        capturedPreviewImage = img
+                        recordPreviewImage(img)
                     }
                     checkAspectRatioIfUndetermined(with: img.size)
                 },
@@ -1073,7 +1261,7 @@ public struct ReaderView: View {
                     currentHUDText = text
                 },
                 onImageLoaded: { img in
-                    capturedPreviewImage = img
+                    recordPreviewImage(img)
                     checkAspectRatioIfUndetermined(with: img.size)
                 },
                 onPageReady: { readyIdx in
@@ -1117,7 +1305,7 @@ public struct ReaderView: View {
                     currentHUDText = text
                 },
                 onImageLoaded: { img in
-                    capturedPreviewImage = img
+                    recordPreviewImage(img)
                     checkAspectRatioIfUndetermined(with: img.size)
                 },
                 onPageReady: { readyIdx in
@@ -1160,7 +1348,7 @@ public struct ReaderView: View {
                     currentHUDText = text
                 },
                 onImageLoaded: { img in
-                    capturedPreviewImage = img
+                    recordPreviewImage(img)
                     checkAspectRatioIfUndetermined(with: img.size)
                 },
                 onPageReady: { readyIdx in
@@ -1893,6 +2081,8 @@ public struct ReaderView: View {
         webtoonPageIndexDebounceTask = nil
         progressPersistDebounceTask?.cancel()
         progressPersistDebounceTask = nil
+        dimensionWarmupTask?.cancel()
+        dimensionWarmupTask = nil
         thumbnailStore.cancelHoverPrefetch()
         isScrubbingProgress = false
         returnAnchorPageIndex = nil
@@ -1900,6 +2090,7 @@ public struct ReaderView: View {
         isProgrammaticJumping = false
         cachedPageAspectRatios.removeAll()
         webtoonAspectCache.clear()
+        previewImageHolder.image = nil
         store.updateProgress(
             manga: manga,
             chapter: currentChapter,
@@ -2023,6 +2214,8 @@ public struct ReaderView: View {
         webtoonPageIndexDebounceTask = nil
         progressPersistDebounceTask?.cancel()
         progressPersistDebounceTask = nil
+        dimensionWarmupTask?.cancel()
+        dimensionWarmupTask = nil
         self.pages = loadedPages
         self.isScrubbingProgress = false
         self.returnAnchorPageIndex = nil
@@ -2030,10 +2223,15 @@ public struct ReaderView: View {
         self.isProgrammaticJumping = false
         self.cachedPageAspectRatios.removeAll()
         self.webtoonAspectCache.clear()
+        self.previewImageHolder.image = nil
         let resolvedIndex = min(targetIndex, max(0, loadedPages.count - 1))
         self.currentPageIndex = resolvedIndex
         self.isRestoringInitialPage = (resolvedIndex > 0)
         if !loadedPages.isEmpty {
+            let pageURLs = loadedPages.map(\.imageURL)
+            dimensionWarmupTask = Task.detached(priority: .utility) {
+                OnlineImageLoader.shared.warmUpDiskCachedDimensions(for: pageURLs)
+            }
             store.updateProgress(
                 manga: manga,
                 chapter: currentChapter,
@@ -2076,6 +2274,9 @@ public struct ReaderView: View {
 
     /// 解析用于超分高级预览的图片（多层兜底保障，绝不返回无效空图）
     private func resolveCurrentImageForPreview() -> UIImage {
+        if let holderImg = previewImageHolder.image, holderImg.size.width > 0 {
+            return holderImg
+        }
         if let captured = capturedPreviewImage, captured.size.width > 0 {
             return captured
         }
@@ -2104,31 +2305,81 @@ public struct ReaderView: View {
 
 private struct VerticalMangaPageCell: View {
     let page: MangaPage
+    let allPages: [MangaPage]
     let contentWidth: CGFloat
     let config: ImageUpscalerConfig
     let isEnabled: Bool
     let transitionAfterUpscaled: Bool
-    var filterConfig: ImageFilterConfig = ImageFilterConfig.defaultConfig()
-    var background: ReaderBackground = .followSystem
-    var texture: ReaderTextureType = .classic
-    var textureOpacity: Double = 0.4
-    var textureTintOpacity: Double = 1.0
-    var textureGrainDensity: Double = 1.0
-    var textureTarget: ReaderTextureTarget = .both
-    var imageOnlyBackdrop: ReaderImageOnlyBackdrop = .paperTint
-    var texturePhaseAnchor: TexturePhaseAnchor = .local
-    var textureReferenceSize: CGSize? = nil
+    let filterConfig: ImageFilterConfig
+    let background: ReaderBackground
+    let texture: ReaderTextureType
+    let textureOpacity: Double
+    let textureTintOpacity: Double
+    let textureGrainDensity: Double
+    let textureTarget: ReaderTextureTarget
+    let imageOnlyBackdrop: ReaderImageOnlyBackdrop
+    let textureReferenceSize: CGSize?
     let aspectCache: WebtoonAspectRatioCache
     let onStatusUpdate: (String) -> Void
-    var onImageLoaded: ((UIImage) -> Void)? = nil
-    var onPageReady: ((Int) -> Void)? = nil
+    var onImageLoaded: ((UIImage) -> Void)?
+    var onPageReady: ((Int) -> Void)?
 
-    @StateObject private var slot = ReaderPageSlot()
+    @StateObject private var slot: ReaderPageSlot
     @ObservedObject private var translationManager = MangaTranslationManager.shared
+
+    init(
+        page: MangaPage,
+        allPages: [MangaPage],
+        contentWidth: CGFloat,
+        config: ImageUpscalerConfig,
+        isEnabled: Bool,
+        transitionAfterUpscaled: Bool,
+        filterConfig: ImageFilterConfig = ImageFilterConfig.defaultConfig(),
+        background: ReaderBackground = .followSystem,
+        texture: ReaderTextureType = .classic,
+        textureOpacity: Double = 0.4,
+        textureTintOpacity: Double = 1.0,
+        textureGrainDensity: Double = 1.0,
+        textureTarget: ReaderTextureTarget = .both,
+        imageOnlyBackdrop: ReaderImageOnlyBackdrop = .paperTint,
+        textureReferenceSize: CGSize? = nil,
+        aspectCache: WebtoonAspectRatioCache,
+        onStatusUpdate: @escaping (String) -> Void,
+        onImageLoaded: ((UIImage) -> Void)? = nil,
+        onPageReady: ((Int) -> Void)? = nil
+    ) {
+        self.page = page
+        self.allPages = allPages
+        self.contentWidth = contentWidth
+        self.config = config
+        self.isEnabled = isEnabled
+        self.transitionAfterUpscaled = transitionAfterUpscaled
+        self.filterConfig = filterConfig
+        self.background = background
+        self.texture = texture
+        self.textureOpacity = textureOpacity
+        self.textureTintOpacity = textureTintOpacity
+        self.textureGrainDensity = textureGrainDensity
+        self.textureTarget = textureTarget
+        self.imageOnlyBackdrop = imageOnlyBackdrop
+        self.textureReferenceSize = textureReferenceSize
+        self.aspectCache = aspectCache
+        self.onStatusUpdate = onStatusUpdate
+        self.onImageLoaded = onImageLoaded
+        self.onPageReady = onPageReady
+        _slot = StateObject(
+            wrappedValue: ReaderPageSlot(
+                page: page,
+                config: config,
+                isEnabled: isEnabled,
+                filterConfig: filterConfig
+            )
+        )
+    }
 
     private var resolvedPlaceholderHeight: CGFloat {
         let scale = UIScreen.main.scale
-        if contentWidth > 0, let ratio = slot.lastMeasuredAspectRatio ?? aspectCache.ratio(for: page.id), ratio > 0 {
+        if contentWidth > 0, let ratio = slot.lastMeasuredAspectRatio ?? aspectCache.resolvedRatio(for: page), ratio > 0 {
             return WebtoonAspectRatioCache.alignedHeight(
                 contentWidth: contentWidth,
                 aspectRatio: ratio,
@@ -2154,11 +2405,13 @@ private struct VerticalMangaPageCell: View {
                 if contentWidth > 0, displayImage.size.width > 0 {
                     let scale = UIScreen.main.scale
                     let pixelSize = 1.0 / scale
-                    let aspect = displayImage.size.height / displayImage.size.width
-                    // 与占位态共享完全一致的物理像素对齐高度，杜绝占位/实图切换产生任何亚像素跳变
+                    // 优先锁定原图首次确定的精确高宽比，确保 1x -> 2x 超分替换及翻译叠层时高度 0.0px 波动
+                    let lockedAspect = slot.lastMeasuredAspectRatio
+                        ?? aspectCache.resolvedRatio(for: page)
+                        ?? (displayImage.size.height / displayImage.size.width)
                     let alignedHeight = WebtoonAspectRatioCache.alignedHeight(
                         contentWidth: contentWidth,
-                        aspectRatio: aspect,
+                        aspectRatio: lockedAspect,
                         scale: scale
                     )
 
@@ -2191,13 +2444,23 @@ private struct VerticalMangaPageCell: View {
                                 .clipped()
                         }
 
-                        // 拟真纸质材质纹理正片叠底：绑定滚动内容坐标系，随漫画紧贴同步滚动且多图接缝无缝对齐
+                        // 拟真纸质材质纹理正片叠底：使用纯数值确定性相位（零 GeometryReader，彻底杜绝触底重排死锁）
+                        let pageOffsetY = aspectCache.cumulativeOffsetY(
+                            beforePageIndex: page.index,
+                            pages: allPages,
+                            contentWidth: contentWidth,
+                            scale: scale
+                        )
                         PaperTextureOverlayView(
                             texture: texture,
                             opacity: textureOpacity,
                             tintOpacity: textureTintOpacity,
                             grainDensity: textureGrainDensity,
-                            phaseAnchor: texturePhaseAnchor,
+                            phaseAnchor: .deterministicOffset(
+                                width: contentWidth,
+                                height: alignedHeight,
+                                offsetY: pageOffsetY
+                            ),
                             referenceSize: textureReferenceSize
                         )
                         .frame(width: contentWidth, height: alignedHeight)
@@ -2228,7 +2491,7 @@ private struct VerticalMangaPageCell: View {
                             opacity: textureOpacity,
                             tintOpacity: textureTintOpacity,
                             grainDensity: textureGrainDensity,
-                            phaseAnchor: texturePhaseAnchor,
+                            phaseAnchor: .local,
                             referenceSize: textureReferenceSize
                         )
                     }
@@ -2263,7 +2526,7 @@ private struct VerticalMangaPageCell: View {
                             opacity: textureOpacity,
                             tintOpacity: textureTintOpacity,
                             grainDensity: textureGrainDensity,
-                            phaseAnchor: texturePhaseAnchor,
+                            phaseAnchor: .local,
                             referenceSize: textureReferenceSize
                         )
                     } else {
@@ -2298,7 +2561,7 @@ private struct VerticalMangaPageCell: View {
                             opacity: textureOpacity,
                             tintOpacity: textureTintOpacity,
                             grainDensity: textureGrainDensity,
-                            phaseAnchor: texturePhaseAnchor,
+                            phaseAnchor: .local,
                             referenceSize: textureReferenceSize
                         )
                     } else {
@@ -2323,9 +2586,6 @@ private struct VerticalMangaPageCell: View {
         }
         .onAppear {
             slot.markVisible()
-            if slot.displayImage == nil && !slot.isActivelyLoading && slot.errorMessage == nil {
-                Task { await triggerLoad() }
-            }
         }
         .onDisappear {
             slot.scheduleMemoryRelease()
@@ -2613,16 +2873,44 @@ private struct WebtoonScrollIndicatorSyncView: UIViewRepresentable {
 
     func updateUIView(_ uiView: UIView, context: Context) {
         DispatchQueue.main.async {
-            var current: UIView? = uiView.superview
-            while let candidate = current {
-                if let scrollView = candidate as? UIScrollView {
-                    if scrollView.showsVerticalScrollIndicator != showsIndicator {
-                        scrollView.showsVerticalScrollIndicator = showsIndicator
-                    }
-                    break
+            if let scrollView = Self.findTargetScrollView(from: uiView) {
+                if scrollView.showsVerticalScrollIndicator != showsIndicator {
+                    scrollView.showsVerticalScrollIndicator = showsIndicator
                 }
-                current = candidate.superview
             }
         }
+    }
+
+    private static func findTargetScrollView(from anchor: UIView) -> UIScrollView? {
+        var current: UIView? = anchor.superview
+        while let candidate = current {
+            if let scrollView = candidate as? UIScrollView {
+                return scrollView
+            }
+            current = candidate.superview
+        }
+        // 当挂载于 ScrollView 外层 .background 时，在近邻容器子树中检索同级 UIScrollView
+        var container: UIView? = anchor.superview
+        for _ in 0..<3 {
+            guard let host = container else { break }
+            if let found = searchFirstScrollView(in: host, maxDepth: 4) {
+                return found
+            }
+            container = host.superview
+        }
+        return nil
+    }
+
+    private static func searchFirstScrollView(in root: UIView, maxDepth: Int) -> UIScrollView? {
+        guard maxDepth >= 0 else { return nil }
+        for sub in root.subviews {
+            if let sv = sub as? UIScrollView {
+                return sv
+            }
+            if let nested = searchFirstScrollView(in: sub, maxDepth: maxDepth - 1) {
+                return nested
+            }
+        }
+        return nil
     }
 }
