@@ -226,6 +226,15 @@ private final class WebtoonViewportTracker {
             current = candidate.superview
         }
         guard let targetSV = found, targetSV !== scrollView else { return }
+        if targetSV.contentInsetAdjustmentBehavior != .never {
+            targetSV.contentInsetAdjustmentBehavior = .never
+        }
+        if targetSV.contentInset != .zero {
+            targetSV.contentInset = .zero
+        }
+        if targetSV.bounces {
+            targetSV.bounces = false
+        }
         scrollView = targetSV
         observerBox.bind(
             to: targetSV,
@@ -310,7 +319,7 @@ private final class WebtoonViewportTracker {
 
         let isAtBottom: Bool
         if let lastItem = visibleItems.last, lastItem.index == totalPages - 1 {
-            isAtBottom = viewportBottom >= (lastItem.frame.maxY - 28)
+            isAtBottom = viewportBottom >= (lastItem.frame.maxY - 16)
         } else {
             isAtBottom = false
         }
@@ -1486,7 +1495,6 @@ public struct ReaderView: View {
         if activeLayoutMode == .verticalWebtoon && !isCompareMode {
             GeometryReader { geo in
                 let contentWidth = geo.size.width
-                let bottomBufferHeight = max(safeAreaInsetsResolved.bottom, 24) + 28
 
                 ZoomableWebtoonContainer(
                     onSingleTap: {
@@ -1541,13 +1549,9 @@ public struct ReaderView: View {
                                     )
                                     .id(page.index)
                                 }
-
-                                // 底部安全缓冲垫：吸收触底弹性回弹，避免 ScrollView 底边直接挤压最后一张 Cell 触发重排震荡
-                                Color.clear
-                                    .frame(height: bottomBufferHeight)
-                                    .id("webtoon_bottom_spacer")
                             }
                         }
+                        .ignoresSafeArea()
                         .opacity(isMaskingWebtoonRestore ? 0.001 : 1.0)
                         .background(WebtoonScrollIndicatorSyncView(showsIndicator: showsSystemIndicator))
                         .id("webtoon_scroll_\(currentChapter.id)")
@@ -3600,6 +3604,15 @@ private struct WebtoonScrollIndicatorSyncView: UIViewRepresentable {
     func updateUIView(_ uiView: UIView, context: Context) {
         DispatchQueue.main.async {
             if let scrollView = Self.findTargetScrollView(from: uiView) {
+                if scrollView.contentInsetAdjustmentBehavior != .never {
+                    scrollView.contentInsetAdjustmentBehavior = .never
+                }
+                if scrollView.contentInset != .zero {
+                    scrollView.contentInset = .zero
+                }
+                if scrollView.bounces {
+                    scrollView.bounces = false
+                }
                 if scrollView.showsVerticalScrollIndicator != showsIndicator {
                     scrollView.showsVerticalScrollIndicator = showsIndicator
                 }
