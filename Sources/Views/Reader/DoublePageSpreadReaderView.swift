@@ -759,6 +759,11 @@ private struct DoublePageSpreadCellView: View {
         return "\(spread.primaryPage.id)::\(secID)::\(config.reloadKey)::\(isEnabled)::\(filterConfig.cacheSignature)"
     }
 
+    private var needsImmersiveShadow: Bool {
+        background == .immersive
+            || (background == .texture && textureTarget == .imageOnly && imageOnlyBackdrop == .immersive)
+    }
+
     var body: some View {
         DoublePageZoomScrollContainer(
             onSingleTap: onSingleTap,
@@ -774,7 +779,7 @@ private struct DoublePageSpreadCellView: View {
                         let leftPage = isRightToLeft ? secondaryPage : spread.primaryPage
                         let rightPage = isRightToLeft ? spread.primaryPage : secondaryPage
 
-                        HStack(spacing: 0) {
+                        let spreadContent = HStack(spacing: 0) {
                             spreadHalfPage(
                                 slot: leftSlot,
                                 page: leftPage,
@@ -792,12 +797,20 @@ private struct DoublePageSpreadCellView: View {
                         }
                         .frame(width: geo.size.width, height: geo.size.height)
 
+                        if needsImmersiveShadow {
+                            spreadContent
+                                .compositingGroup()
+                                .shadow(color: .black.opacity(0.4), radius: 4, x: 0, y: 0)
+                        } else {
+                            spreadContent
+                        }
+
                         if showSpineShadow {
                             DoublePageCenterSpineShadow(showDividingLine: showDividingLine)
                                 .allowsHitTesting(false)
                         }
                     } else {
-                        spreadHalfPage(
+                        let singleContent = spreadHalfPage(
                             slot: primarySlot,
                             page: spread.primaryPage,
                             alignment: .center,
@@ -805,6 +818,13 @@ private struct DoublePageSpreadCellView: View {
                             maxHeight: geo.size.height
                         )
                         .frame(width: geo.size.width, height: geo.size.height)
+
+                        if needsImmersiveShadow {
+                            singleContent
+                                .shadow(color: .black.opacity(0.4), radius: 4, x: 0, y: 0)
+                        } else {
+                            singleContent
+                        }
                     }
                 }
             }

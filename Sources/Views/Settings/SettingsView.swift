@@ -190,6 +190,46 @@ public struct SettingsView: View {
                         }
                     }
 
+                    if store.autoDetectMangaLayout || store.readerLayoutMode == .verticalWebtoon {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 8) {
+                                Text("条漫页面上下间距")
+                                    .font(.body)
+                                Spacer()
+                                Text(store.webtoonPageSpacing == 0 ? "0 pt（无缝）" : "\(store.webtoonPageSpacing) pt")
+                                    .font(.caption.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(store.webtoonPageSpacing == 0 ? Color.secondary : Color.accentColor)
+                                if store.webtoonPageSpacing > 0 {
+                                    Button {
+                                        withAnimation(.easeInOut(duration: 0.18)) {
+                                            store.webtoonPageSpacing = 0
+                                        }
+                                        #if canImport(UIKit)
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        #endif
+                                    } label: {
+                                        Text("归零")
+                                            .font(.caption.weight(.semibold))
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 4)
+                                            .background(Color.accentColor.opacity(0.14), in: Capsule())
+                                            .foregroundStyle(Color.accentColor)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            Slider(
+                                value: Binding(
+                                    get: { Double(store.webtoonPageSpacing) },
+                                    set: { store.webtoonPageSpacing = Int($0.rounded()) }
+                                ),
+                                in: 0...80,
+                                step: 1
+                            )
+                        }
+                        .padding(.vertical, 2)
+                    }
+
                     Picker("默认翻页特效", selection: $store.pageTurningEffect) {
                         ForEach(PageTurningEffect.allCases) { effect in
                             Text(effect.displayName).tag(effect)

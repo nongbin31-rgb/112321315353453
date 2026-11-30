@@ -743,6 +743,7 @@ struct ComicPageSlotContentView: View {
                         textureTintOpacity: textureTintOpacity,
                         textureGrainDensity: textureGrainDensity,
                         applyTextureToImage: background == .texture && (textureTarget == .both || textureTarget == .imageOnly),
+                        showsImmersiveShadow: needsImmersiveBackdrop,
                         onSingleTap: onSingleTap,
                         onTapLocation: onTapLocation,
                         onZoomChanged: onZoomChanged

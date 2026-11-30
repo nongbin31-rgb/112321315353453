@@ -28,6 +28,17 @@ public final class AppStore: ObservableObject {
     @Published public var readerLayoutMode: ReaderLayoutMode = .verticalWebtoon {
         didSet { save(readerLayoutMode, key: Keys.layoutMode) }
     }
+    /// 条漫模式相邻两页的上下页面间距（pt，范围 0 ~ 80，默认 0 无缝拼接）
+    @Published public var webtoonPageSpacing: Int = 0 {
+        didSet {
+            let clamped = min(max(webtoonPageSpacing, 0), 80)
+            if webtoonPageSpacing != clamped {
+                webtoonPageSpacing = clamped
+                return
+            }
+            save(clamped, key: Keys.webtoonPageSpacing)
+        }
+    }
     @Published public var autoDetectMangaLayout: Bool = true {
         didSet { save(autoDetectMangaLayout, key: Keys.autoDetectMangaLayout) }
     }
@@ -165,6 +176,7 @@ public final class AppStore: ObservableObject {
         static let enableUpscaler = "keda_online_enable_upscaler_v1"
         static let transitionAfterUpscaled = "keda_online_transition_after_upscaled_v1"
         static let layoutMode = "keda_online_layout_v1"
+        static let webtoonPageSpacing = "keda_online_webtoon_page_spacing_v1"
         static let autoDetectMangaLayout = "keda_online_auto_detect_manga_layout_v1"
         static let mangaLayoutOverrides = "keda_online_manga_layout_overrides_v1"
         static let autoDetectedCategories = "keda_online_auto_detected_categories_v1"
@@ -259,6 +271,7 @@ public final class AppStore: ObservableObject {
         self.enableImageUpscaler = load(key: Keys.enableUpscaler) ?? false
         self.transitionAfterImageUpscaled = load(key: Keys.transitionAfterUpscaled) ?? true
         self.readerLayoutMode = load(key: Keys.layoutMode) ?? .verticalWebtoon
+        self.webtoonPageSpacing = min(max(load(key: Keys.webtoonPageSpacing) ?? 0, 0), 80)
         self.autoDetectMangaLayout = load(key: Keys.autoDetectMangaLayout) ?? true
         self.mangaLayoutOverrides = load(key: Keys.mangaLayoutOverrides) ?? [:]
         self.autoDetectedCategories = load(key: Keys.autoDetectedCategories) ?? [:]

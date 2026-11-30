@@ -17,6 +17,15 @@ final class ComicContainerImageView: UIImageView {
     let highlightClipContainer = UIView()
     let highlightOverlayView = UIImageView()
 
+    /// 沉浸式背景页面边缘柔和黑色投影开关（1:1 对齐可达原版 ShadowableView：black / 0.4 / offset .zero / radius 4pt）
+    var showsImmersiveShadow: Bool = false {
+        didSet {
+            if oldValue != showsImmersiveShadow {
+                applyImmersiveShadow()
+            }
+        }
+    }
+
     override init(image: UIImage?) {
         super.init(image: image)
         setupOverlays()
@@ -35,6 +44,7 @@ final class ComicContainerImageView: UIImageView {
     private func setupOverlays() {
         contentMode = .scaleAspectFit
         backgroundColor = .clear
+        clipsToBounds = false
 
         paperTintOverlayView.clipsToBounds = true
         paperTintOverlayView.isUserInteractionEnabled = false
@@ -87,7 +97,10 @@ final class ComicContainerImageView: UIImageView {
     }
 
     func updateOverlayFrames() {
-        guard let img = image, bounds.width > 0, bounds.height > 0 else { return }
+        guard let img = image, bounds.width > 0, bounds.height > 0 else {
+            applyImmersiveShadow()
+            return
+        }
         let targetRect = ZoomableImageView.Coordinator.calculateImageAspectFitRect(
             imageSize: img.size,
             bounds: bounds
@@ -106,6 +119,47 @@ final class ComicContainerImageView: UIImageView {
         neutralTextureOverlayView.frame = alignedFrame
         textureOverlayView.frame = alignedFrame
         highlightOverlayView.frame = alignedFrame
+        applyImmersiveShadow(targetRect: targetRect)
+    }
+
+    /// 仅在沉浸模式下沿真实漫画画幅矩形投射 4pt 柔和黑色阴影（显式 shadowPath 零离屏开销）
+    func applyImmersiveShadow(targetRect cachedRect: CGRect? = nil) {
+        guard showsImmersiveShadow else {
+            if layer.shadowOpacity != 0 {
+                layer.shadowOpacity = 0
+                layer.shadowPath = nil
+            }
+            return
+        }
+
+        let resolvedRect: CGRect
+        if let cachedRect {
+            resolvedRect = cachedRect
+        } else if let img = image, bounds.width > 0, bounds.height > 0 {
+            resolvedRect = ZoomableImageView.Coordinator.calculateImageAspectFitRect(
+                imageSize: img.size,
+                bounds: bounds
+            )
+        } else {
+            resolvedRect = .zero
+        }
+
+        guard resolvedRect.width > 0, resolvedRect.height > 0 else {
+            if layer.shadowOpacity != 0 {
+                layer.shadowOpacity = 0
+                layer.shadowPath = nil
+            }
+            return
+        }
+
+        if layer.shadowOpacity == 0 {
+            layer.backgroundColor = UIColor.clear.cgColor
+            layer.shadowColor = UIColor.black.cgColor
+            layer.shadowOpacity = 0.4
+            layer.shadowOffset = .zero
+            layer.shadowRadius = 4.0
+        }
+        layer.shadowPath = UIBezierPath(rect: resolvedRect).cgPath
     }
 }
 
@@ -118,6 +172,7 @@ public struct ZoomableImageView: UIViewRepresentable {
     var textureTintOpacity: Double = 1.0
     var textureGrainDensity: Double = 1.0
     var applyTextureToImage: Bool = false
+    var showsImmersiveShadow: Bool = false
     let onSingleTap: () -> Void
     var onTapLocation: ((CGPoint, Bool) -> Void)? = nil
     var onZoomChanged: ((CGFloat) -> Void)? = nil
@@ -130,6 +185,7 @@ public struct ZoomableImageView: UIViewRepresentable {
         textureTintOpacity: Double = 1.0,
         textureGrainDensity: Double = 1.0,
         applyTextureToImage: Bool = false,
+        showsImmersiveShadow: Bool = false,
         onSingleTap: @escaping () -> Void,
         onTapLocation: ((CGPoint, Bool) -> Void)? = nil,
         onZoomChanged: ((CGFloat) -> Void)? = nil
@@ -141,6 +197,7 @@ public struct ZoomableImageView: UIViewRepresentable {
         self.textureTintOpacity = textureTintOpacity
         self.textureGrainDensity = textureGrainDensity
         self.applyTextureToImage = applyTextureToImage
+        self.showsImmersiveShadow = showsImmersiveShadow
         self.onSingleTap = onSingleTap
         self.onTapLocation = onTapLocation
         self.onZoomChanged = onZoomChanged
@@ -165,6 +222,7 @@ public struct ZoomableImageView: UIViewRepresentable {
         imageView.backgroundColor = .clear
         imageView.frame = scrollView.bounds
         imageView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        imageView.showsImmersiveShadow = showsImmersiveShadow
         scrollView.addSubview(imageView)
 
         context.coordinator.imageView = imageView
@@ -223,6 +281,7 @@ public struct ZoomableImageView: UIViewRepresentable {
                 uiView.contentSize = uiView.bounds.size
                 imageView.updateOverlayFrames()
             }
+            imageView.showsImmersiveShadow = showsImmersiveShadow
         }
         context.coordinator.updateTexture(
             texture: texture,

@@ -53,18 +53,22 @@ private final class WebtoonAspectRatioCache {
         return max(480, ceil(contentWidth * 1.35))
     }
 
-    /// 纯数值累加前序页面高度，为条漫纸纹提供确定性纵向相位（彻底免除子 Cell 内 GeometryReader(.named) 布局环路）
+    /// 纯数值累加前序页面高度与页间距，为条漫纸纹提供确定性纵向相位（彻底免除子 Cell 内 GeometryReader(.named) 布局环路）
     func cumulativeOffsetY(
         beforePageIndex targetIndex: Int,
         pages: [MangaPage],
         contentWidth: CGFloat,
-        scale: CGFloat
+        scale: CGFloat,
+        pageSpacing: CGFloat = 0
     ) -> CGFloat {
         guard targetIndex > 0, contentWidth > 0, !pages.isEmpty else { return 0 }
         let upperBound = min(targetIndex, pages.count)
         var sum: CGFloat = 0
         for idx in 0..<upperBound {
             sum += pageHeight(for: pages[idx], contentWidth: contentWidth, scale: scale)
+        }
+        if pageSpacing > 0 {
+            sum += CGFloat(upperBound) * pageSpacing
         }
         return sum
     }
@@ -1508,13 +1512,15 @@ public struct ReaderView: View {
                 ) {
                     ScrollViewReader { scrollProxy in
                         let showsSystemIndicator = store.readerProgressStyle != .sideRail
+                        let webtoonSpacing = CGFloat(min(max(store.webtoonPageSpacing, 0), 80))
                         ScrollView(.vertical, showsIndicators: showsSystemIndicator) {
-                            LazyVStack(spacing: 0) {
+                            LazyVStack(spacing: webtoonSpacing) {
                                 ForEach(pages) { page in
                                     VerticalMangaPageCell(
                                         page: page,
                                         allPages: pages,
                                         contentWidth: contentWidth,
+                                        pageSpacing: webtoonSpacing,
                                         config: store.upscalerConfig,
                                         isEnabled: store.enableImageUpscaler,
                                         transitionAfterUpscaled: store.transitionAfterImageUpscaled,
@@ -3025,6 +3031,7 @@ private struct VerticalMangaPageCell: View {
     let page: MangaPage
     let allPages: [MangaPage]
     let contentWidth: CGFloat
+    let pageSpacing: CGFloat
     let config: ImageUpscalerConfig
     let isEnabled: Bool
     let transitionAfterUpscaled: Bool
@@ -3050,6 +3057,7 @@ private struct VerticalMangaPageCell: View {
         page: MangaPage,
         allPages: [MangaPage],
         contentWidth: CGFloat,
+        pageSpacing: CGFloat = 0,
         config: ImageUpscalerConfig,
         isEnabled: Bool,
         transitionAfterUpscaled: Bool,
@@ -3071,6 +3079,7 @@ private struct VerticalMangaPageCell: View {
         self.page = page
         self.allPages = allPages
         self.contentWidth = contentWidth
+        self.pageSpacing = pageSpacing
         self.config = config
         self.isEnabled = isEnabled
         self.transitionAfterUpscaled = transitionAfterUpscaled
@@ -3118,6 +3127,11 @@ private struct VerticalMangaPageCell: View {
 
     private var shouldApplyPlaceholderTexture: Bool {
         background == .texture && (textureTarget == .both || textureTarget == .backgroundOnly)
+    }
+
+    /// 沉浸模式且页间存在上下缝隙时，按可达原版 ShadowableView 参数为页面本体添加柔和上下投影；0 pt 无缝拼接时关闭以防接缝黑线
+    private var shouldApplyImmersiveShadow: Bool {
+        background == .immersive && pageSpacing > 0 && slot.displayImage != nil
     }
 
     var body: some View {
@@ -3170,7 +3184,8 @@ private struct VerticalMangaPageCell: View {
                             beforePageIndex: page.index,
                             pages: allPages,
                             contentWidth: contentWidth,
-                            scale: scale
+                            scale: scale,
+                            pageSpacing: pageSpacing
                         )
                         PaperTextureOverlayView(
                             texture: texture,
@@ -3301,6 +3316,12 @@ private struct VerticalMangaPageCell: View {
                 .clipped()
             }
         }
+        .shadow(
+            color: shouldApplyImmersiveShadow ? Color.black.opacity(0.4) : .clear,
+            radius: shouldApplyImmersiveShadow ? 4 : 0,
+            x: 0,
+            y: 0
+        )
         .background(
             WebtoonPageAnchorRepresentable(
                 pageIndex: page.index,
@@ -3467,7 +3488,45 @@ private struct ReaderUpscalerSheet: View {
                         }
                     }
 
-                    if layoutMode != .verticalWebtoon {
+                    if layoutMode == .verticalWebtoon {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 8) {
+                                Text("页面上下间距")
+                                    .font(.body)
+                                Spacer()
+                                Text(store.webtoonPageSpacing == 0 ? "0 pt（无缝）" : "\(store.webtoonPageSpacing) pt")
+                                    .font(.caption.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(store.webtoonPageSpacing == 0 ? Color.secondary : Color.accentColor)
+                                if store.webtoonPageSpacing > 0 {
+                                    Button {
+                                        withAnimation(.easeInOut(duration: 0.18)) {
+                                            store.webtoonPageSpacing = 0
+                                        }
+                                        #if canImport(UIKit)
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        #endif
+                                    } label: {
+                                        Text("归零")
+                                            .font(.caption.weight(.semibold))
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 4)
+                                            .background(Color.accentColor.opacity(0.14), in: Capsule())
+                                            .foregroundStyle(Color.accentColor)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            Slider(
+                                value: Binding(
+                                    get: { Double(store.webtoonPageSpacing) },
+                                    set: { store.webtoonPageSpacing = Int($0.rounded()) }
+                                ),
+                                in: 0...80,
+                                step: 1
+                            )
+                        }
+                        .padding(.vertical, 2)
+                    } else {
                         Picker("翻页特效", selection: $turningEffect) {
                             ForEach(PageTurningEffect.allCases) { effect in
                                 Text(effect.displayName).tag(effect)
