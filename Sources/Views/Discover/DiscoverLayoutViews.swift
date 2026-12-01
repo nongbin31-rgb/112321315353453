@@ -17,7 +17,7 @@ struct DiscoverLayoutCollectionView: View {
 
     var body: some View {
         switch style {
-        case .classicGrid:
+        case .classicGrid, .immersiveShowcase:
             classicGridContent
         case .editorialList:
             DiscoverEditorialListView(

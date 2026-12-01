@@ -142,7 +142,7 @@ public struct ZoomableWebtoonContainer<Content: View>: View {
                         .overlay(Capsule().stroke(Color.white.opacity(0.3), lineWidth: 0.8))
                         .shadow(color: .black.opacity(0.35), radius: 6, y: 3)
                     }
-                    .padding(.top, proxy.safeAreaInsets.top > 0 ? proxy.safeAreaInsets.top + 8 : 20)
+                    .padding(.top, max(proxy.safeAreaInsets.top, Self.fallbackHardwareTopInset(for: proxy.size)) + 8)
                     .padding(.trailing, 16)
                     .transition(.opacity.combined(with: .scale(scale: 0.85)))
                 }
@@ -154,6 +154,20 @@ public struct ZoomableWebtoonContainer<Content: View>: View {
                 onZoomStateChanged?(false)
             }
         }
+    }
+
+    private static func fallbackHardwareTopInset(for size: CGSize) -> CGFloat {
+        #if canImport(UIKit)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            return 24
+        }
+        let isPortrait = size.height >= size.width
+        guard isPortrait else { return 16 }
+        let maxDim = max(UIScreen.main.bounds.height, UIScreen.main.bounds.width)
+        if maxDim >= 852 { return 62 }
+        if maxDim >= 812 { return 47 }
+        #endif
+        return 20
     }
 
     // MARK: - 视野边界与橡皮筋阻尼计算

@@ -438,31 +438,57 @@ public struct ArchiveMastheadTitle: View {
     @Environment(\.appVisualTheme) private var visualTheme
     public let title: String
     public let code: String
+    public var badgeText: String?
 
-    public init(title: String, code: String) {
+    public init(title: String, code: String, badgeText: String? = nil) {
         self.title = title
         self.code = code
+        self.badgeText = badgeText
     }
 
     public var body: some View {
         let palette = AppTheme.palette(for: visualTheme)
         if palette.isArchive {
             VStack(alignment: .leading, spacing: 2.5) {
-                Text(title)
-                    .kerning(-0.5)
-                    .font(.system(size: 25, weight: .heavy))
-                    .foregroundColor(palette.ink)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.68)
+                HStack(alignment: .center, spacing: 8) {
+                    Text(title)
+                        .kerning(-0.5)
+                        .font(.system(size: 25, weight: .heavy))
+                        .foregroundColor(palette.ink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.68)
+
+                    if let badgeText, !badgeText.isEmpty {
+                        Text(badgeText)
+                            .font(.caption.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(palette.muted)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2.5)
+                            .themeChipBackground(isSelected: false)
+                    }
+                }
 
                 ArchiveCodeLabel(code)
             }
         } else {
-            Text(title)
-                .font(.largeTitle.bold())
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.65)
+            HStack(alignment: .center, spacing: 8) {
+                Text(title)
+                    .font(.largeTitle.bold())
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+
+                if let badgeText, !badgeText.isEmpty {
+                    Text(badgeText)
+                        .font(.caption.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(palette.muted)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .themeChipBackground(isSelected: false)
+                }
+            }
         }
     }
 }

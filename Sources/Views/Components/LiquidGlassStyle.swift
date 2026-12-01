@@ -309,6 +309,22 @@ public extension View {
         }
     }
 
+    /// iOS 26 原生顶部透明渐隐液态钟罩（Scroll Edge Soft Effect）；iOS 15~18 保持透传由外层雾化衬底兜底
+    @ViewBuilder
+    func compatTopScrollEdgeSoftEffect() -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *), AppDesignStyle.usesLiquidGlass {
+            self
+                .scrollEdgeEffectHidden(false, for: .top)
+                .scrollEdgeEffectStyle(.soft, for: .top)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
+
     /// 兼容 iOS 16+ 的 toolbar(.hidden/.visible, for: .navigationBar)
     @ViewBuilder
     func compatNavigationBarHidden(_ hidden: Bool) -> some View {

@@ -228,6 +228,7 @@ public struct BookshelfView: View {
                             .refreshable {
                                 await checkBookshelfUpdates(forceAll: false, silent: false)
                             }
+                            .compatTopScrollEdgeSoftEffect()
                             .compatScrollIndicatorsHidden(store.bookshelfLayoutStyle == .readingTimeline)
                             .compatScrollDismissesKeyboard()
                         }
@@ -415,22 +416,11 @@ public struct BookshelfView: View {
                 }
                 .buttonStyle(.plain)
             } else {
-                HStack(alignment: .center, spacing: 8) {
-                    ArchiveMastheadTitle(
-                        title: "书架",
-                        code: "01 / SHELF ARCHIVE"
-                    )
-
-                    if !store.bookshelf.isEmpty {
-                        Text("\(store.bookshelf.count)本")
-                            .font(.caption.weight(.semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(palette.muted)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .themeChipBackground(isSelected: false)
-                    }
-                }
+                ArchiveMastheadTitle(
+                    title: "书架",
+                    code: "01 / SHELF ARCHIVE",
+                    badgeText: store.bookshelf.isEmpty ? nil : "\(store.bookshelf.count)本"
+                )
 
                 Spacer(minLength: 8)
 

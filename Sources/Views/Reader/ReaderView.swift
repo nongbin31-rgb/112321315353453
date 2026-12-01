@@ -1268,13 +1268,14 @@ public struct ReaderView: View {
                 chromeOverlay
                     .zIndex(12)
 
-                // 条漫精准续读定位完成轻提示胶囊（自动淡出，不拦截任何手势）
+                // 条漫精准续读定位完成轻提示胶囊（自动淡出，严格按物理安全区避让灵动岛与刘海）
                 if let toastText = resumePositionToastText {
+                    let resolvedInsets = safeAreaInsetsResolved
                     VStack {
                         HStack(spacing: 6) {
                             Image(systemName: "bookmark.fill")
                                 .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(Color.accentColor)
+                                .foregroundStyle(Color(red: 0.96, green: 0.76, blue: 0.34))
                             Text(toastText)
                                 .font(.system(size: 12.5, weight: .semibold))
                                 .monospacedDigit()
@@ -1283,13 +1284,13 @@ public struct ReaderView: View {
                         }
                         .padding(.horizontal, 13)
                         .padding(.vertical, 7)
-                        .background(Color.black.opacity(0.76), in: Capsule())
+                        .background(Color.black.opacity(0.78), in: Capsule())
                         .overlay(
                             Capsule()
                                 .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6)
                         )
                         .shadow(color: .black.opacity(0.28), radius: 8, y: 3)
-                        .padding(.top, max(windowGeo.safeAreaInsets.top, 16) + (showChrome ? 54 : 8))
+                        .padding(.top, max(resolvedInsets.top, 20) + (showChrome ? 56 : 10))
 
                         Spacer()
                     }
@@ -1300,6 +1301,7 @@ public struct ReaderView: View {
 
                 // 当处于对比模式且导航栏收起时，提供常驻半透明快捷退出按钮，彻底解决无法退出的死锁
                 if isCompareMode {
+                    let resolvedInsets = safeAreaInsetsResolved
                     VStack {
                         HStack {
                             Spacer()
@@ -1319,8 +1321,8 @@ public struct ReaderView: View {
                                 .padding(.vertical, 8)
                                 .liquidGlassCapsule(interactive: true)
                             }
-                            .padding(.trailing, max(windowGeo.safeAreaInsets.trailing, 16))
-                            .padding(.top, max(windowGeo.safeAreaInsets.top, 16) + 4)
+                            .padding(.trailing, max(resolvedInsets.right, 16))
+                            .padding(.top, max(resolvedInsets.top, 20) + 8)
                         }
                         Spacer()
                     }
@@ -2245,15 +2247,18 @@ public struct ReaderView: View {
 
     /// 基于物理屏幕尺寸的硬件基线顶部安全区（即使系统窗口返回 0 也能精准规避灵动岛与刘海）
     private var hardwareBaselineSafeAreaTop: CGFloat {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            return 24
+        }
         let maxDimension = max(UIScreen.main.bounds.height, UIScreen.main.bounds.width)
         if maxDimension >= 852 {
-            // 灵动岛机型 (iPhone 14 Pro/Pro Max, 15/15 Pro 全系, 16 全系)
-            return 59
+            // 灵动岛机型 (iPhone 14 Pro ~ 16 Pro / 17 全系，16 Pro 起安全区达 62pt)
+            return 62
         } else if maxDimension >= 812 {
             // 刘海屏机型 (iPhone X/XS/XR/11/12/13/14 标准版)
             return 47
         } else {
-            // 经典无刘海机型或 iPad
+            // 经典无刘海机型
             return 24
         }
     }

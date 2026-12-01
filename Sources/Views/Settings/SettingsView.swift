@@ -5,6 +5,7 @@ public struct SettingsView: View {
     public var embeddedInNavigation: Bool = false
 
     @EnvironmentObject private var store: AppStore
+    @Environment(\.dismiss) private var dismiss
     @ObservedObject private var downloadManager = OfflineDownloadManager.shared
     @ObservedObject private var localLibrary = LocalMangaLibraryManager.shared
     @ObservedObject private var wifiTransfer = WifiTransferManager.shared
@@ -512,6 +513,15 @@ public struct SettingsView: View {
             .compatScrollContentBackgroundHidden()
             .background(ArchivePageBackground())
             .navigationTitle("设置")
+            .toolbar {
+                if !embeddedInNavigation {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") {
+                            dismiss()
+                        }
+                    }
+                }
+            }
             .task {
                 await refreshCacheSize()
             }

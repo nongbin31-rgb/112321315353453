@@ -73,9 +73,10 @@ public enum DiscoverPaginationMode: String, Codable, CaseIterable, Identifiable,
     }
 }
 
-/// 发现页视图排布样式（保留经典三列网格为默认，新增 5 套高阶视图）
+/// 发现页视图排布样式（保留经典三列网格为默认，含沉浸橱窗等 6 套高阶视图）
 public enum DiscoverLayoutStyle: String, Codable, CaseIterable, Identifiable, Sendable {
     case classicGrid = "classic_grid"             // 经典三列网格（保留默认）
+    case immersiveShowcase = "immersive_showcase" // 沉浸橱窗（巨幕轮播 + 悬浮胶囊 + 多频道横向泳道）
     case editorialList = "editorial_list"         // 详情信息流（Apple Books 经典列表）
     case immersiveWall = "immersive_wall"         // 沉浸海报墙（2 列全画幅）
     case editorialGallery = "editorial_gallery"   // 双列呼吸画廊（2 列大卡 + 环境光投影）
@@ -88,6 +89,8 @@ public enum DiscoverLayoutStyle: String, Codable, CaseIterable, Identifiable, Se
         switch self {
         case .classicGrid:
             return "经典三列网格"
+        case .immersiveShowcase:
+            return "沉浸橱窗"
         case .editorialList:
             return "详情信息流"
         case .immersiveWall:
@@ -105,6 +108,8 @@ public enum DiscoverLayoutStyle: String, Codable, CaseIterable, Identifiable, Se
         switch self {
         case .classicGrid:
             return "默认紧凑三列"
+        case .immersiveShowcase:
+            return "巨幕轮播 · 多频道聚合流"
         case .editorialList:
             return "Apple Books 经典列表"
         case .immersiveWall:
@@ -122,6 +127,8 @@ public enum DiscoverLayoutStyle: String, Codable, CaseIterable, Identifiable, Se
         switch self {
         case .classicGrid:
             return "square.grid.3x2"
+        case .immersiveShowcase:
+            return "rectangle.stack.fill"
         case .editorialList:
             return "rectangle.grid.1x2"
         case .immersiveWall:

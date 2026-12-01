@@ -7,11 +7,14 @@ import UIKit
 
 /// 监听宿主纵向 UIScrollView（兼容 ScrollView / UITableView / UICollectionView）：
 /// - 手指上推向下浏览超过阈值时平滑收起整个顶部区块
-/// - 手指下拉往回滚或回到列表顶部时立即平滑展开
+/// - 向上回滑浏览中途保持隐藏不打扰，仅在滑回列表顶部区域时平滑展开
 /// - 自动过滤顶部与底部橡皮筋回弹（Bounce），杜绝到底松手误弹与临界抖动
 public final class CollapsibleHeaderController: ObservableObject {
     @Published public private(set) var isCollapsed: Bool = false
     @Published public private(set) var isScrolledPastTop: Bool = false
+
+    /// 顶栏实时测得高度（用于判断滚动位置是否已回到顶部占位区）
+    public var headerHeight: CGFloat = 150
 
     /// 外部强制锁定展开（如正在输入搜索词、书架多选编辑模式、空列表等）
     public var forceExpanded: Bool = false {
@@ -94,6 +97,14 @@ public final class CollapsibleHeaderController: ObservableObject {
 
     #if canImport(UIKit)
     public func attachIfNeeded(to scrollView: UIScrollView) {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *), AppDesignStyle.usesLiquidGlass {
+            scrollView.topEdgeEffect.isHidden = false
+            scrollView.topEdgeEffect.style = .soft
+        }
+        #endif
+        scrollView.scrollsToTop = true
+
         guard observedScrollView !== scrollView else { return }
         offsetObservation?.invalidate()
         observedScrollView = scrollView
@@ -126,8 +137,8 @@ public final class CollapsibleHeaderController: ObservableObject {
             return
         }
 
-        // 1. 回到顶部区域（或下拉刷新负偏移区）：无条件展开顶栏
-        if y <= 10 {
+        // 1. 滑回列表顶部（含下拉刷新负偏移区、点击系统状态栏自动回顶）：无条件展开顶栏
+        if y <= 24 {
             lastOffsetY = max(0, y)
             hasInitialSample = true
             accumulatedDelta = 0
@@ -159,13 +170,13 @@ public final class CollapsibleHeaderController: ObservableObject {
             return
         }
 
-        // 3. 过滤底部越界橡皮筋回弹（滑到底松手回退会产生 dy < 0，不应误触发顶栏弹出）
+        // 3. 过滤底部越界橡皮筋回弹（滑到底松手回退会产生 dy < 0，不应误触发状态跳变）
         let maxOffset = max(0, scrollableSlack)
         if y >= maxOffset - 10 && !scrollView.isDragging {
             return
         }
 
-        // 4. 仅在手指真实拖拽或明显惯性滑动时累积同向位移
+        // 4. 仅在手指真实拖拽或惯性滑动时累积同向位移
         guard scrollView.isDragging || scrollView.isDecelerating else { return }
 
         if (dy > 0 && accumulatedDelta < 0) || (dy < 0 && accumulatedDelta > 0) {
@@ -177,16 +188,16 @@ public final class CollapsibleHeaderController: ObservableObject {
         guard now - lastToggleTimestamp >= 0.16 else { return }
 
         if !pendingCollapsed {
-            // 向下浏览超过顶部 42pt 且连续上推累积超过 26pt -> 收起整块顶栏
-            if y > 42 && accumulatedDelta > 26 {
+            // 向下浏览超过顶部 48pt 且连续上推累积超过 22pt -> 收起整块顶栏
+            if y > 48 && accumulatedDelta > 22 {
                 accumulatedDelta = 0
                 pendingCollapsed = true
                 setCollapsedOnMain(true)
             }
         } else {
-            // 往回拉：手指主动下拉超过 20pt，或快速回滚惯性超过 46pt -> 展开顶栏
-            let threshold: CGFloat = scrollView.isDragging ? -20 : -46
-            if accumulatedDelta < threshold {
+            // 向上回滑中途保持隐藏；仅当已回滑进入最顶部顶栏占位区时才提前衔接展开，避免露出顶部空白
+            let topRevealLimit = max(36, min(headerHeight * 0.55, 96))
+            if y <= topRevealLimit && accumulatedDelta < -16 {
                 accumulatedDelta = 0
                 pendingCollapsed = false
                 setCollapsedOnMain(false)
@@ -333,8 +344,7 @@ public extension View {
 
 /// 将顶部多行区块（标题 + 搜索框 + 筛选条）作为悬浮平面叠放在滚动内容上方：
 /// - 在列表顶端时背景透明，自然透出纸墨网格底纹
-/// - 在列表深处回拉呼出时自动衬入温润纸墨/毛玻璃背板与 0.7pt 底部分割细线
-/// - 向下浏览收起时整块平滑上移隐藏，同时在状态栏安全区保留极薄柔化衬底保证时间电量清晰可读
+/// - 向下浏览收起时整块平滑上移隐藏：iOS 26 直接呈现系统原生透明渐隐液态钟罩，iOS 15 保留状态栏轻量雾化衬底
 public struct CollapsibleTopBarOverlay<Header: View>: View {
     @Environment(\.appVisualTheme) private var visualTheme
     @ObservedObject public var controller: CollapsibleHeaderController
@@ -357,26 +367,29 @@ public struct CollapsibleTopBarOverlay<Header: View>: View {
         let showFloatingPlate = controller.isScrolledPastTop && !collapsed
 
         ZStack(alignment: .top) {
-            // 收起状态下仅覆盖系统状态栏安全区的轻量护眼雾化衬底（高度 0 + ignoresSafeArea(.top) 精准贴合状态栏）
-            Color.clear
-                .frame(height: 0)
-                .frame(maxWidth: .infinity)
-                .background(
-                    ZStack {
-                        Rectangle()
-                            .fill(.ultraThinMaterial)
-                        if palette.isArchive {
-                            palette.pageStart.opacity(0.84)
+            // iOS 26 交由系统原生 topEdgeEffect 透明液态钟罩处理；仅在 iOS 15 兼容模式下保留现有状态栏雾化衬底
+            if !AppDesignStyle.usesLiquidGlass {
+                Color.clear
+                    .frame(height: 0)
+                    .frame(maxWidth: .infinity)
+                    .background(
+                        ZStack {
+                            Rectangle()
+                                .fill(Material.ultraThin)
+                            if palette.isArchive {
+                                palette.pageStart.opacity(0.84)
+                            }
                         }
-                    }
-                    .opacity(collapsed ? 0.94 : 0)
-                    .ignoresSafeArea(edges: .top)
-                )
-                .allowsHitTesting(false)
+                        .opacity(collapsed ? 0.94 : 0)
+                        .ignoresSafeArea(edges: .top)
+                    )
+                    .allowsHitTesting(false)
+            }
 
             // 完整顶栏主体
             header()
                 .measureCollapsibleHeaderHeight { h in
+                    controller.headerHeight = h
                     if abs(measuredHeight - h) > 0.5 {
                         measuredHeight = h
                     }
@@ -387,7 +400,7 @@ public struct CollapsibleTopBarOverlay<Header: View>: View {
                             Rectangle()
                                 .fill(palette.isArchive ? Material.ultraThin : Material.regular)
                             if palette.isArchive {
-                                palette.pageStart.opacity(0.88)
+                                palette.pageStart.opacity(AppDesignStyle.usesLiquidGlass ? 0.68 : 0.88)
                             }
                         }
                         .opacity(showFloatingPlate ? 0.96 : 0)
@@ -403,6 +416,11 @@ public struct CollapsibleTopBarOverlay<Header: View>: View {
                 .offset(y: collapsed ? -(measuredHeight + 72) : 0)
                 .opacity(collapsed ? 0 : 1)
                 .allowsHitTesting(!collapsed)
+        }
+        .onAppear {
+            if measuredHeight > 1 {
+                controller.headerHeight = measuredHeight
+            }
         }
     }
 }

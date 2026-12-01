@@ -241,22 +241,11 @@ public struct ReadingHistoryView: View {
     private var historyHeaderBar: some View {
         let palette = themePalette
         return HStack(alignment: .center, spacing: 10) {
-            HStack(alignment: .center, spacing: 8) {
-                ArchiveMastheadTitle(
-                    title: "足迹",
-                    code: "03 / READING LOG"
-                )
-
-                if !store.readingHistory.isEmpty {
-                    Text("\(store.readingHistory.count)条")
-                        .font(.caption.weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(palette.muted)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .themeChipBackground(isSelected: false)
-                }
-            }
+            ArchiveMastheadTitle(
+                title: "足迹",
+                code: "03 / READING LOG",
+                badgeText: store.readingHistory.isEmpty ? nil : "\(store.readingHistory.count)条"
+            )
 
             Spacer(minLength: 8)
 
@@ -403,7 +392,7 @@ public struct ReadingHistoryView: View {
     private var historyListView: some View {
         List {
             Color.clear
-                .frame(height: max(0, headerHeight - 6))
+                .frame(height: max(1, headerHeight))
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(Color.clear)
                 .compatListRowSeparatorHidden()
@@ -411,8 +400,14 @@ public struct ReadingHistoryView: View {
                     ScrollViewAncestorProbe(controller: headerController)
                 )
 
-            ForEach(groupedSections) { section in
+            ForEach(Array(groupedSections.enumerated()), id: \.element.id) { index, section in
                 Section {
+                    historySectionHeaderRow(for: section)
+                        .listRowInsets(EdgeInsets(top: index == 0 ? 6 : 16, leading: 16, bottom: 4, trailing: 16))
+                        .listRowBackground(Color.clear)
+                        .compatListRowSeparatorHidden()
+                        .allowsHitTesting(false)
+
                     ForEach(section.items) { item in
                         historyRow(for: item)
                             .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
@@ -452,27 +447,39 @@ public struct ReadingHistoryView: View {
                                 }
                             }
                     }
-                } header: {
-                    HStack {
-                        Text(section.bucket.title)
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(themePalette.muted)
-                        Spacer()
-                        Text("\(section.items.count) 部")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .monospacedDigit()
-                            .foregroundStyle(themePalette.muted.opacity(0.8))
-                    }
-                    .textCase(nil)
                 }
             }
         }
         .listStyle(.plain)
+        .environment(\.defaultMinListRowHeight, 1)
+        .compatTopScrollEdgeSoftEffect()
         .compatScrollContentBackgroundHidden()
         .compatScrollDismissesKeyboard()
         .background(
             ScrollViewAncestorProbe(controller: headerController, searchSiblings: true)
         )
+    }
+
+    private func historySectionHeaderRow(for section: HistorySectionGroup) -> some View {
+        let palette = themePalette
+        return HStack(alignment: .center, spacing: 8) {
+            Text(section.bucket.title)
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(palette.muted)
+
+            if palette.isArchive {
+                Rectangle()
+                    .fill(palette.hairline.opacity(0.85))
+                    .frame(height: 0.7)
+            } else {
+                Spacer(minLength: 8)
+            }
+
+            Text("\(section.items.count) 部")
+                .font(.system(size: 11.5, weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(palette.muted.opacity(0.82))
+        }
     }
 
     @ViewBuilder
@@ -502,7 +509,7 @@ public struct ReadingHistoryView: View {
                                     Rectangle()
                                         .fill(Color.black.opacity(0.35))
                                     Rectangle()
-                                        .fill(ratio >= 0.99 ? Color.green : palette.accent)
+                                        .fill(palette.isArchive ? palette.accent : (ratio >= 0.99 ? Color.green : palette.accent))
                                         .frame(width: geo.size.width * CGFloat(min(max(ratio, 0.04), 1.0)))
                                 }
                             }

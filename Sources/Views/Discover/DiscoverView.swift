@@ -30,9 +30,11 @@ public struct DiscoverView: View {
     @State private var showNoticeBanner = false
     @State private var noticeDismissTask: Task<Void, Never>?
 
-    // 向下浏览自动收起顶栏控制器
+    // 向下浏览自动收起顶栏控制器 & 沉浸橱窗多频道聚合控制器
     @StateObject private var headerController = CollapsibleHeaderController()
+    @StateObject private var showcaseController = DiscoverShowcaseController()
     @State private var headerHeight: CGFloat = 192
+    @State private var loadedStandardSourceID: String = ""
 
     private var activeSource: MangaSourceConfig? {
         store.enabledSources.first(where: { $0.id == store.selectedSourceID })
@@ -127,141 +129,163 @@ public struct DiscoverView: View {
 
     public var body: some View {
         CompatNavigationContainer {
-            ScrollViewReader { scrollProxy in
-                ZStack(alignment: .top) {
-                    Group {
-                        if isLoading && mangas.isEmpty {
-                            ProgressView("正在拉取第 \(currentPage) 页...")
-                                .padding(.top, headerHeight)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        } else if let errorMessage, mangas.isEmpty {
-                            VStack(spacing: 12) {
-                                Image(systemName: "wifi.exclamationmark")
-                                    .font(.largeTitle)
-                                    .foregroundStyle(.orange)
-                                Text("加载在线源失败")
-                                    .font(.headline)
-                                Text(errorMessage)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .multilineTextAlignment(.center)
-                                    .padding(.horizontal, 24)
-                                Button("重试") {
-                                    Task { await reload(scrollProxy: scrollProxy) }
-                                }
-                                .buttonStyle(.borderedProminent)
-                            }
-                            .padding(.top, headerHeight)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        } else if mangas.isEmpty {
-                            VStack(spacing: 14) {
-                                Image(systemName: "magnifyingglass")
-                                    .font(.system(size: 44))
-                                    .foregroundStyle(.secondary)
-                                Text("当前页暂无漫画")
-                                    .font(.headline)
-                                    .foregroundStyle(.secondary)
-
-                                if currentPage > 1 {
-                                    Button {
-                                        Task { await switchToPage(1, scrollProxy: scrollProxy) }
-                                    } label: {
-                                        Label("返回第 1 页", systemImage: "arrow.counterclockwise")
+            Group {
+                if store.discoverLayoutStyle == .immersiveShowcase {
+                    DiscoverImmersiveShowcaseView(
+                        showcaseController: showcaseController,
+                        activeSource: activeSource
+                    )
+                    .navigationTitle(activeSource?.name ?? "发现")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .compatNavigationBarHidden(true)
+                    .background(ArchivePageBackground())
+                    .onAppear {
+                        if store.selectedSourceID.isEmpty, let first = store.enabledSources.first {
+                            store.selectedSourceID = first.id
+                        }
+                    }
+                } else {
+                    ScrollViewReader { scrollProxy in
+                        ZStack(alignment: .top) {
+                            Group {
+                                if isLoading && mangas.isEmpty {
+                                    ProgressView("正在拉取第 \(currentPage) 页...")
+                                        .padding(.top, headerHeight)
+                                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                } else if let errorMessage, mangas.isEmpty {
+                                    VStack(spacing: 12) {
+                                        Image(systemName: "wifi.exclamationmark")
+                                            .font(.largeTitle)
+                                            .foregroundStyle(.orange)
+                                        Text("加载在线源失败")
+                                            .font(.headline)
+                                        Text(errorMessage)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .multilineTextAlignment(.center)
+                                            .padding(.horizontal, 24)
+                                        Button("重试") {
+                                            Task { await reload(scrollProxy: scrollProxy) }
+                                        }
+                                        .buttonStyle(.borderedProminent)
                                     }
-                                    .buttonStyle(.borderedProminent)
+                                    .padding(.top, headerHeight)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                } else if mangas.isEmpty {
+                                    VStack(spacing: 14) {
+                                        Image(systemName: "magnifyingglass")
+                                            .font(.system(size: 44))
+                                            .foregroundStyle(.secondary)
+                                        Text("当前页暂无漫画")
+                                            .font(.headline)
+                                            .foregroundStyle(.secondary)
+
+                                        if currentPage > 1 {
+                                            Button {
+                                                Task { await switchToPage(1, scrollProxy: scrollProxy) }
+                                            } label: {
+                                                Label("返回第 1 页", systemImage: "arrow.counterclockwise")
+                                            }
+                                            .buttonStyle(.borderedProminent)
+                                        }
+                                    }
+                                    .padding(.top, headerHeight)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                } else {
+                                    ScrollView {
+                                        // 顶部平滑滚动锚点
+                                        Color.clear
+                                            .frame(height: 0)
+                                            .id("discover_top_anchor")
+
+                                        // 为悬浮可收起顶栏预留等高顶部占位，并植入纵向 UIScrollView 探针
+                                        Color.clear
+                                            .frame(height: headerHeight)
+                                            .background(
+                                                ScrollViewAncestorProbe(controller: headerController)
+                                            )
+
+                                        DiscoverLayoutCollectionView(
+                                            style: store.discoverLayoutStyle,
+                                            mangas: mangas,
+                                            store: store,
+                                            isMixedCategoryFeed: isCurrentCategoryMixedFeed
+                                        ) { manga in
+                                            if store.discoverPaginationMode == .infiniteScroll,
+                                               manga.id == mangas.last?.id,
+                                               canLoadMore,
+                                               !isLoadingMore {
+                                                Task { await loadMore() }
+                                            }
+                                        }
+                                        .animation(.easeInOut(duration: 0.22), value: store.discoverLayoutStyle)
+
+                                        // 分页控制器区（无论按页还是瀑布流均提供完整分页操作）
+                                        paginationBar(scrollProxy: scrollProxy)
+                                    }
+                                    .refreshable {
+                                        await reload(scrollProxy: scrollProxy)
+                                    }
+                                    .compatTopScrollEdgeSoftEffect()
                                 }
                             }
-                            .padding(.top, headerHeight)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        } else {
-                            ScrollView {
-                                // 顶部平滑滚动锚点
-                                Color.clear
-                                    .frame(height: 0)
-                                    .id("discover_top_anchor")
 
-                                // 为悬浮可收起顶栏预留等高顶部占位，并植入纵向 UIScrollView 探针
-                                Color.clear
-                                    .frame(height: headerHeight)
-                                    .background(
-                                        ScrollViewAncestorProbe(controller: headerController)
-                                    )
+                            CollapsibleTopBarOverlay(
+                                controller: headerController,
+                                measuredHeight: $headerHeight
+                            ) {
+                                VStack(spacing: 0) {
+                                    discoverHeaderBar(scrollProxy: scrollProxy)
 
-                                DiscoverLayoutCollectionView(
-                                    style: store.discoverLayoutStyle,
-                                    mangas: mangas,
-                                    store: store,
-                                    isMixedCategoryFeed: isCurrentCategoryMixedFeed
-                                ) { manga in
-                                    if store.discoverPaginationMode == .infiniteScroll,
-                                       manga.id == mangas.last?.id,
-                                       canLoadMore,
-                                       !isLoadingMore {
-                                        Task { await loadMore() }
+                                    discoverSearchEntryBar
+
+                                    if store.enabledSources.count > 1 {
+                                        sourcePickerBar
+                                    }
+
+                                    if !activeCategories.isEmpty {
+                                        categoryPickerBar(scrollProxy: scrollProxy)
+                                    }
+
+                                    if showNoticeBanner, let noticeMessage {
+                                        noticeBannerView(noticeMessage)
                                     }
                                 }
-                                .animation(.easeInOut(duration: 0.22), value: store.discoverLayoutStyle)
-
-                                // 分页控制器区（无论按页还是瀑布流均提供完整分页操作）
-                                paginationBar(scrollProxy: scrollProxy)
                             }
-                            .refreshable {
+                        }
+                        .navigationTitle(activeSource?.name ?? "发现")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .compatNavigationBarHidden(true)
+                        .background(ArchivePageBackground())
+                        .onChange(of: mangas.isEmpty) { empty in
+                            headerController.forceExpanded = empty
+                        }
+                        .onChange(of: store.selectedSourceID) { _ in
+                            selectedCategoryID = activeCategories.first?.id ?? ""
+                            headerController.resetForContentReload()
+                            scheduleReload(scrollProxy: scrollProxy)
+                        }
+                        .task {
+                            if store.selectedSourceID.isEmpty, let first = store.enabledSources.first {
+                                store.selectedSourceID = first.id
+                            }
+                            let currentID = activeSource?.id ?? ""
+                            if loadedStandardSourceID != currentID {
+                                selectedCategoryID = activeCategories.first?.id ?? ""
+                            } else if selectedCategoryID.isEmpty {
+                                selectedCategoryID = activeCategories.first?.id ?? ""
+                            }
+                            if mangas.isEmpty || loadedStandardSourceID != currentID {
                                 await reload(scrollProxy: scrollProxy)
                             }
                         }
-                    }
-
-                    CollapsibleTopBarOverlay(
-                        controller: headerController,
-                        measuredHeight: $headerHeight
-                    ) {
-                        VStack(spacing: 0) {
-                            discoverHeaderBar(scrollProxy: scrollProxy)
-
-                            discoverSearchEntryBar
-
-                            if store.enabledSources.count > 1 {
-                                sourcePickerBar
-                            }
-
-                            if !activeCategories.isEmpty {
-                                categoryPickerBar(scrollProxy: scrollProxy)
-                            }
-
-                            if showNoticeBanner, let noticeMessage {
-                                noticeBannerView(noticeMessage)
-                            }
+                        .onDisappear {
+                            noticeDismissTask?.cancel()
+                        }
+                        .sheet(isPresented: $showingJumpSheet) {
+                            jumpPageSheet(scrollProxy: scrollProxy)
                         }
                     }
-                }
-                .navigationTitle(activeSource?.name ?? "发现")
-                .navigationBarTitleDisplayMode(.inline)
-                .compatNavigationBarHidden(true)
-                .background(ArchivePageBackground())
-                .onChange(of: mangas.isEmpty) { empty in
-                    headerController.forceExpanded = empty
-                }
-                .onChange(of: store.selectedSourceID) { _ in
-                    selectedCategoryID = activeCategories.first?.id ?? ""
-                    headerController.resetForContentReload()
-                    scheduleReload(scrollProxy: scrollProxy)
-                }
-                .task {
-                    if store.selectedSourceID.isEmpty, let first = store.enabledSources.first {
-                        store.selectedSourceID = first.id
-                    }
-                    if selectedCategoryID.isEmpty {
-                        selectedCategoryID = activeCategories.first?.id ?? ""
-                    }
-                    if mangas.isEmpty {
-                        await reload(scrollProxy: scrollProxy)
-                    }
-                }
-                .onDisappear {
-                    noticeDismissTask?.cancel()
-                }
-                .sheet(isPresented: $showingJumpSheet) {
-                    jumpPageSheet(scrollProxy: scrollProxy)
                 }
             }
         }
@@ -819,6 +843,7 @@ public struct DiscoverView: View {
             let result = try await fetchPagePaged(adapter: adapter, page: 1)
             guard !Task.isCancelled, generation == requestGeneration else { return }
             mangas = result.items
+            loadedStandardSourceID = source.id
             let hasMore = resolveHasMore(result: result, targetPage: 1, source: source)
             canLoadMore = hasMore
             totalPages = result.totalPages ?? (!hasMore && !result.items.isEmpty ? 1 : nil)

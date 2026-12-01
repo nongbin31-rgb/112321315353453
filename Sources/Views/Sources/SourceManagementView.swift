@@ -3,6 +3,7 @@ import SwiftUI
 /// 在线图源管理页（支持作为独立页或嵌入设置页二级导航）
 public struct SourceManagementView: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.dismiss) private var dismiss
 
     public let embeddedInNavigation: Bool
 
@@ -84,6 +85,13 @@ public struct SourceManagementView: View {
             .background(ArchivePageBackground())
             .navigationTitle("在线源")
             .toolbar {
+                if !embeddedInNavigation {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("完成") {
+                            dismiss()
+                        }
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     HStack(spacing: 12) {
                         EditButton()
