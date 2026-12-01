@@ -61,8 +61,8 @@ public final class Waifu2xService: @unchecked Sendable {
     /// 默认最大允许总像素（1200 万像素，兼容 800×8000 等模糊条漫长图）
     public static let maxPixelCount: Int = ImageUpscalerConfig.maxPixelCountThreshold
 
-    /// 严格串行调度队列，避免多页并发导致内存瞬间挤爆
-    private let serialQueue = DispatchQueue(label: "com.selfsigned.kedaonlinereader.waifu2x.serial", qos: .userInitiated)
+    /// 严格串行调度队列（.utility QoS 优先保障 120Hz 滚动与 RenderServer 合成帧）
+    private let serialQueue = DispatchQueue(label: "com.selfsigned.kedaonlinereader.waifu2x.serial", qos: .utility)
 
     /// 缓存已编译加载的 MLModel 实例
     private var mlModelCache: [String: MLModel] = [:]
@@ -299,7 +299,8 @@ public final class Waifu2xService: @unchecked Sendable {
 
         let inv255: Float = 1.0 / 255.0
 
-        // 6. 按批执行推理并填充目标缓冲区（每批前检查取消与前后台状态，切后台立即中止防 ANE/GPU 崩溃）
+        // 6. 按批执行推理并填充目标缓冲区（每批前检查取消与前后台状态，滚动期间动态微节流让渡硬件带宽）
+        let progressThrottler = UpscaleProgressThrottler()
         var cursor = 0
         while cursor < totalTiles {
             if cancelFlag.isCancelled || !UpscalerRuntimeGuard.shared.isGPUExecutionPermitted {
@@ -391,7 +392,12 @@ public final class Waifu2xService: @unchecked Sendable {
 
             cursor += currentBatchCount
             let percent = Int(Double(cursor) / Double(totalTiles) * 100)
-            progress?("\(percent)%")
+            if progressThrottler.shouldEmit(percent: percent) {
+                progress?("\(percent)%")
+            }
+            if cursor < totalTiles {
+                ReaderScrollActivityGate.shared.paceBlockingIfScrolling(milliseconds: 6)
+            }
         }
 
         // 提前释放原图像素缓冲

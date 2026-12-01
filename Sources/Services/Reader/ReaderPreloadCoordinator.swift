@@ -377,6 +377,10 @@ public final class ReaderPreloadCoordinator: ObservableObject {
         guard UpscalerRuntimeGuard.shared.isGPUExecutionPermitted else {
             return false
         }
+        // 条漫高速滚动期间暂停启动新的后台 L2 预超分，把 GPU / ANE 与内存总线完全让给 120Hz 滚动帧与视口页
+        if ReaderScrollActivityGate.shared.isActivelyScrolling {
+            return false
+        }
         if UpscalerRuntimeGuard.shared.isInMemoryWarningCooldown {
             return false
         }

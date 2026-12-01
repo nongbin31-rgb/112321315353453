@@ -558,7 +558,7 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
     private var pendingDiskWrites: [String: UIImage] = [:]
     private var pendingDiskWriteOrder: [String] = []
     private var diskWriteGeneration: UInt64 = 0
-    private let diskQueue = DispatchQueue(label: "com.selfsigned.kedaonlinereader.upscaler.diskcache", qos: .utility)
+    private let diskQueue = DispatchQueue(label: "com.selfsigned.kedaonlinereader.upscaler.diskcache", qos: .background)
     private let diskCacheDirectory: URL = {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
@@ -901,16 +901,19 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
                 )
             }
 
+            // 在后台线程预解码并提前上传 IOSurface 共享显存，确保主线程显示超清大图时 0ms 无阻塞提交
+            let preparedEnhanced = enhanced.preparingForDisplay() ?? enhanced
+
             let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - start) * 1000)
-            let outSize = pixelSize(of: enhanced)
+            let outSize = pixelSize(of: preparedEnhanced)
             let cost = Int(outSize.width * outSize.height * 4)
             if cost > 0 && cost <= Self.maxSingleCachedImageCost {
-                resultCache.setObject(enhanced, forKey: cacheKey, cost: cost)
+                resultCache.setObject(preparedEnhanced, forKey: cacheKey, cost: cost)
             }
-            storeToDiskCacheAsync(image: enhanced, keyString: keyString)
+            storeToDiskCacheAsync(image: preparedEnhanced, keyString: keyString)
 
             return ProcessedPageImage(
-                image: enhanced,
+                image: preparedEnhanced,
                 originalSize: origSize,
                 outputSize: outSize,
                 elapsedMs: elapsedMs,
@@ -1033,7 +1036,8 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
         let maxBytes = Self.maxDiskCacheBytes
         let maxCount = Self.maxDiskCacheFileCount
 
-        diskQueue.async { [weak self] in
+        // 错峰延迟 480ms 再启动 JPEG 压缩写盘，彻底错开主线程上屏换图与惯性滑行峰值
+        diskQueue.asyncAfter(deadline: .now() + 0.48) { [weak self] in
             guard let self else { return }
 
             // 内存警告已触发、或该图已因连续高速翻页被新图挤出暂存窗口，直接跳过耗时的 JPEG 编码以防堆内存积压
@@ -1042,23 +1046,34 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
             self.diskStateLock.unlock()
 
             if stillValid {
-                // 若当前可用内存已偏紧，主动放弃写盘以避免 JPEG 编码临时缓冲引发 OOM
-                let hasEnoughMemoryForEncode: Bool
-                if let avail = UpscalerRuntimeGuard.shared.availableProcessMemoryBytes() {
-                    hasEnoughMemoryForEncode = avail >= 180 * 1024 * 1024
-                } else {
-                    hasEnoughMemoryForEncode = true
+                // 若正在高速滚动中或可用内存偏紧，再轻退避一步让出 CPU 与带宽
+                if ReaderScrollActivityGate.shared.isActivelyScrolling {
+                    usleep(180_000)
                 }
 
-                if hasEnoughMemoryForEncode {
-                    autoreleasepool {
-                        let fm = FileManager.default
-                        if !fm.fileExists(atPath: dir.path) {
-                            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-                        }
-                        if let jpegData = image.jpegData(compressionQuality: quality) {
-                            try? jpegData.write(to: fileURL, options: .atomic)
-                            Self.trimDiskCacheIfNeeded(in: dir, maxBytes: maxBytes, maxCount: maxCount)
+                self.diskStateLock.lock()
+                let validAfterDefer = (self.diskWriteGeneration == expectedGen) && (self.pendingDiskWrites[keyString] === image)
+                self.diskStateLock.unlock()
+
+                if validAfterDefer {
+                    // 若当前可用内存已偏紧，主动放弃写盘以避免 JPEG 编码临时缓冲引发 OOM
+                    let hasEnoughMemoryForEncode: Bool
+                    if let avail = UpscalerRuntimeGuard.shared.availableProcessMemoryBytes() {
+                        hasEnoughMemoryForEncode = avail >= 180 * 1024 * 1024
+                    } else {
+                        hasEnoughMemoryForEncode = true
+                    }
+
+                    if hasEnoughMemoryForEncode {
+                        autoreleasepool {
+                            let fm = FileManager.default
+                            if !fm.fileExists(atPath: dir.path) {
+                                try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                            }
+                            if let jpegData = image.jpegData(compressionQuality: quality) {
+                                try? jpegData.write(to: fileURL, options: .atomic)
+                                Self.trimDiskCacheIfNeeded(in: dir, maxBytes: maxBytes, maxCount: maxCount)
+                            }
                         }
                     }
                 }

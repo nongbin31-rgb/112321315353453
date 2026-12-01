@@ -94,10 +94,12 @@ private struct WebtoonViewportSnapshot: Equatable {
     let isAtBottom: Bool
 }
 
-/// 底层 UIScrollView KVO 节流桥接盒（避免 120Hz 滚动期间每帧创建异步任务，同时保证停止瞬间精确尾随采样）
+/// 底层 UIScrollView KVO 节流桥接盒（避免 120Hz 滚动期间每帧创建异步任务，同时精确测速驱动全局滚动门控）
 private final class WebtoonScrollObserverBox {
     private var offsetObservation: NSKeyValueObservation?
     private var lastSampleTime: CFTimeInterval = 0
+    private var lastVelocityTime: CFTimeInterval = 0
+    private var lastOffsetY: CGFloat = 0
     private var trailingWorkItem: DispatchWorkItem?
     private var hasReportedTouchInDrag = false
 
@@ -109,10 +111,31 @@ private final class WebtoonScrollObserverBox {
         offsetObservation?.invalidate()
         trailingWorkItem?.cancel()
         lastSampleTime = 0
+        lastVelocityTime = CACurrentMediaTime()
+        lastOffsetY = scrollView.contentOffset.y
         hasReportedTouchInDrag = false
 
         offsetObservation = scrollView.observe(\.contentOffset, options: [.new]) { [weak self] sv, _ in
             guard let self else { return }
+            let now = CACurrentMediaTime()
+            let curY = sv.contentOffset.y
+            let deltaY = abs(curY - self.lastOffsetY)
+            let dt = max(now - self.lastVelocityTime, 0.004)
+            let velocityPtPerSec = deltaY / CGFloat(dt)
+
+            if deltaY > 0.5 || dt >= 0.032 {
+                self.lastOffsetY = curY
+                self.lastVelocityTime = now
+            }
+
+            if deltaY > 0.5 {
+                ReaderScrollActivityGate.shared.reportScrollActivity(
+                    isTrackingOrDragging: sv.isTracking || sv.isDragging,
+                    isDecelerating: sv.isDecelerating,
+                    velocityPtPerSec: velocityPtPerSec
+                )
+            }
+
             if sv.isTracking || sv.isDragging {
                 if !self.hasReportedTouchInDrag {
                     self.hasReportedTouchInDrag = true
@@ -124,7 +147,6 @@ private final class WebtoonScrollObserverBox {
                 self.hasReportedTouchInDrag = false
             }
 
-            let now = CACurrentMediaTime()
             if now - self.lastSampleTime >= 0.085 {
                 self.lastSampleTime = now
                 DispatchQueue.main.async {
@@ -134,7 +156,13 @@ private final class WebtoonScrollObserverBox {
 
             self.trailingWorkItem?.cancel()
             let work = DispatchWorkItem { [weak self] in
-                self?.lastSampleTime = CACurrentMediaTime()
+                guard let self else { return }
+                self.lastSampleTime = CACurrentMediaTime()
+                ReaderScrollActivityGate.shared.reportScrollActivity(
+                    isTrackingOrDragging: sv.isTracking || sv.isDragging,
+                    isDecelerating: false,
+                    velocityPtPerSec: 0
+                )
                 onThrottledSample()
             }
             self.trailingWorkItem = work
@@ -147,6 +175,7 @@ private final class WebtoonScrollObserverBox {
         offsetObservation = nil
         trailingWorkItem?.cancel()
         trailingWorkItem = nil
+        ReaderScrollActivityGate.shared.reset()
     }
 
     deinit {
@@ -182,6 +211,7 @@ private final class WebtoonViewportTracker {
         latestSnapshot = nil
         hasUserInteracted = false
         deferredSubPageTarget = nil
+        ReaderScrollActivityGate.shared.reset()
     }
 
     func prepareForRestore() {
@@ -437,16 +467,65 @@ private final class WebtoonPageAnchorUIView: UIView {
     }
 }
 
-/// 单页加载与超分状态模型
+/// 独立的右上角超分进度胶囊状态（与大图槽位解耦，百分比跳变时只局部重绘小胶囊，不触发整张长图重排）
+@MainActor
+private final class PageUpscaleBadgeState: ObservableObject {
+    @Published var isUpscaling = false
+    @Published var progress: String = ""
+}
+
+private struct WebtoonUpscaleBadgeView: View {
+    @ObservedObject var state: PageUpscaleBadgeState
+    let modelName: String
+
+    var body: some View {
+        if state.isUpscaling {
+            HStack(spacing: 6) {
+                ProgressView().scaleEffect(0.75).tint(.white)
+                Text(
+                    state.progress.isEmpty
+                        ? "\(modelName) 超分中"
+                        : "\(modelName) 超分中 \(state.progress)"
+                )
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.white)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color.black.opacity(0.75), in: Capsule())
+            .padding(8)
+        }
+    }
+}
+
+@MainActor
+private final class ReaderHUDStatusBox: ObservableObject {
+    @Published var text: String = ""
+}
+
+private struct ReaderHUDSubtitleView: View {
+    @ObservedObject var box: ReaderHUDStatusBox
+    let fallbackText: String
+
+    var body: some View {
+        Text(box.text.isEmpty ? fallbackText : box.text)
+            .font(.caption2)
+            .foregroundStyle(.white.opacity(0.8))
+            .lineLimit(1)
+    }
+}
+
+/// 单页加载与超分状态模型（专供条漫长列表使用，最小化 @Published 属性消除无效 Cell 重建）
 @MainActor
 private final class ReaderPageSlot: ObservableObject {
-    @Published var originalImage: UIImage?
-    @Published var processed: ProcessedPageImage?
+    var originalImage: UIImage?
+    var processed: ProcessedPageImage?
     @Published var displayImage: UIImage?
-    @Published var isLoading = true
-    @Published var isUpscaling = false
-    @Published var upscaleProgress: String = ""
     @Published var errorMessage: String?
+    var isLoading = true
+
+    /// 独立进度胶囊状态盒：非 @Published，百分比更新不会导致所属整张长图 Cell 重建
+    let badgeState = PageUpscaleBadgeState()
 
     /// 记住当前页已实测的真实高宽比（即使离开视口释放大图内存也保留，杜绝高度坍缩回默认占位高）
     private(set) var lastMeasuredAspectRatio: CGFloat?
@@ -528,8 +607,8 @@ private final class ReaderPageSlot: ObservableObject {
             self.lastAppliedFilterSignature = targetFilterSig
             self.errorMessage = nil
             self.isLoading = false
-            self.isUpscaling = false
-            self.upscaleProgress = ""
+            self.badgeState.isUpscaling = false
+            self.badgeState.progress = ""
             self.displayImage = fastDisplay
             return true
         }
@@ -561,8 +640,8 @@ private final class ReaderPageSlot: ObservableObject {
                 self.lastAppliedFilterSignature = targetFilterSig
                 self.errorMessage = nil
                 self.isLoading = false
-                self.isUpscaling = false
-                self.upscaleProgress = ""
+                self.badgeState.isUpscaling = false
+                self.badgeState.progress = ""
                 self.displayImage = fastDisplay
                 return true
             }
@@ -584,8 +663,8 @@ private final class ReaderPageSlot: ObservableObject {
             self.lastAppliedFilterSignature = nil
             self.errorMessage = nil
             self.isLoading = false
-            self.isUpscaling = false
-            self.upscaleProgress = ""
+            self.badgeState.isUpscaling = false
+            self.badgeState.progress = ""
             self.displayImage = baselineDisplay
         }
         return false
@@ -627,7 +706,8 @@ private final class ReaderPageSlot: ObservableObject {
         config: ImageUpscalerConfig,
         isEnabled: Bool,
         transitionAfterUpscaled: Bool,
-        filterConfig: ImageFilterConfig = ImageFilterConfig.defaultConfig()
+        filterConfig: ImageFilterConfig = ImageFilterConfig.defaultConfig(),
+        deferRealtimeUpscaleUntilScrollCalm: Bool = false
     ) async {
         pendingReleaseTask?.cancel()
         pendingReleaseTask = nil
@@ -649,8 +729,8 @@ private final class ReaderPageSlot: ObservableObject {
             lastAppliedConfig = nil
             lastIsEnabled = nil
             lastAppliedFilterSignature = nil
-            isUpscaling = false
-            upscaleProgress = ""
+            badgeState.isUpscaling = false
+            badgeState.progress = ""
             currentLoadedURL = page.imageURL
         }
 
@@ -740,8 +820,8 @@ private final class ReaderPageSlot: ObservableObject {
                     self.lastAppliedConfig = nil
                     self.lastAppliedFilterSignature = targetFilterSig
                     self.isLoading = false
-                    self.isUpscaling = false
-                    self.upscaleProgress = ""
+                    self.badgeState.isUpscaling = false
+                    self.badgeState.progress = ""
                     self.displayImage = fastDisplay
                     return
                 }
@@ -773,8 +853,8 @@ private final class ReaderPageSlot: ObservableObject {
                     self.lastAppliedConfig = config
                     self.lastAppliedFilterSignature = targetFilterSig
                     self.isLoading = false
-                    self.isUpscaling = false
-                    self.upscaleProgress = ""
+                    self.badgeState.isUpscaling = false
+                    self.badgeState.progress = ""
                     self.displayImage = fastDisplay
                     return
                 }
@@ -858,14 +938,22 @@ private final class ReaderPageSlot: ObservableObject {
             pageKey: page.imageURL,
             config: config
         )
+
+        // 视口驻留防抖：未命中超分缓存的页面，若用户正在高速拖动/滑过，先等待停稳确认再抢锁超分；
+        // 若途中用户继续滑走导致 Task 取消，直接退出不浪费计算与显存带宽
+        if deferRealtimeUpscaleUntilScrollCalm && !hasCachedUpscaled && ReaderScrollActivityGate.shared.isActivelyScrolling {
+            await ReaderScrollActivityGate.shared.waitUntilCalm(maxWaitNanoseconds: 650_000_000)
+            guard !Task.isCancelled, loadGeneration == currentGeneration else { return }
+        }
+
         if !hasCachedUpscaled {
-            isUpscaling = true
-            upscaleProgress = ""
+            badgeState.isUpscaling = true
+            badgeState.progress = ""
         }
         defer {
             if loadGeneration == currentGeneration {
-                isUpscaling = false
-                upscaleProgress = ""
+                badgeState.isUpscaling = false
+                badgeState.progress = ""
             }
         }
         let result = await PageUpscalerPipeline.shared.process(
@@ -876,7 +964,9 @@ private final class ReaderPageSlot: ObservableObject {
             progress: { [weak self] pct in
                 Task { @MainActor [weak self] in
                     guard let self, self.loadGeneration == currentGeneration else { return }
-                    self.upscaleProgress = pct
+                    if self.badgeState.progress != pct {
+                        self.badgeState.progress = pct
+                    }
                 }
             }
         )
@@ -909,6 +999,21 @@ private final class ReaderPageSlot: ObservableObject {
         }
         self.lastAppliedFilterSignature = targetFilterSig
 
+        if loadGeneration == currentGeneration {
+            badgeState.isUpscaling = false
+            badgeState.progress = ""
+        }
+
+        // 滚动避让换图：现场算出的 2x/4x 巨幅超清图若恰好产出在用户滑动帧中，先等滚动减速停稳再无感替换，彻底消灭换图顿挫
+        if deferRealtimeUpscaleUntilScrollCalm,
+           result.appliedModel != nil,
+           result.notice != "命中缓存",
+           result.elapsedMs > 0,
+           ReaderScrollActivityGate.shared.isActivelyScrolling {
+            await ReaderScrollActivityGate.shared.waitUntilCalm(maxWaitNanoseconds: 1_500_000_000)
+            guard !Task.isCancelled, loadGeneration == currentGeneration else { return }
+        }
+
         // 条漫长列表中禁止用 withAnimation 包裹 displayImage 替换，防止隐式动画扩散至 LazyVStack 容器高度导致触底重排
         self.displayImage = finalImage
     }
@@ -930,8 +1035,8 @@ private final class ReaderPageSlot: ObservableObject {
         pendingReleaseTask?.cancel()
         pendingReleaseTask = nil
         loadGeneration &+= 1
-        isUpscaling = false
-        upscaleProgress = ""
+        badgeState.isUpscaling = false
+        badgeState.progress = ""
         originalImage = nil
         processed = nil
         displayImage = nil
@@ -976,7 +1081,7 @@ public struct ReaderView: View {
     @State private var showBackgroundPickerSheet = false
     @State private var showImageFilterSheet = false
     @State private var isCompareMode = false
-    @State private var currentHUDText = ""
+    @StateObject private var hudStatus = ReaderHUDStatusBox()
     @State private var capturedPreviewImage: UIImage?
     @State private var previewImageHolder = PreviewImageHolder()
     @State private var dimensionWarmupTask: Task<Void, Never>? = nil
@@ -1263,6 +1368,7 @@ public struct ReaderView: View {
             resumeToastDismissTask = nil
             preloader.cancelAll()
             thumbnailStore.cancelHoverPrefetch()
+            ReaderScrollActivityGate.shared.reset()
             persistCurrentReadingProgressImmediately()
             store.endReadingSession()
             ReaderDeviceInfoStore.shared.stopMonitoring()
@@ -1536,8 +1642,8 @@ public struct ReaderView: View {
                                         aspectCache: webtoonAspectCache,
                                         viewportTracker: webtoonTracker,
                                         onStatusUpdate: { text in
-                                            if page.index == currentPageIndex {
-                                                currentHUDText = text
+                                            if page.index == currentPageIndex, hudStatus.text != text {
+                                                hudStatus.text = text
                                             }
                                         },
                                         onImageLoaded: { img in
@@ -1553,6 +1659,7 @@ public struct ReaderView: View {
                                             }
                                         }
                                     )
+                                    .equatable()
                                     .id(page.index)
                                 }
                             }
@@ -1632,7 +1739,7 @@ public struct ReaderView: View {
                     )
                 },
                 onStatusUpdate: { text in
-                    currentHUDText = text
+                    hudStatus.text = text
                 },
                 onImageLoaded: { loadedPage, img in
                     if img.size.width > 0, img.size.height > 0 {
@@ -1684,7 +1791,7 @@ public struct ReaderView: View {
                     handlePageTap(normalizedPoint: normalizedPoint, isZoomed: isZoomed)
                 },
                 onStatusUpdate: { text in
-                    currentHUDText = text
+                    hudStatus.text = text
                 },
                 onImageLoaded: { img in
                     recordPreviewImage(img)
@@ -1728,7 +1835,7 @@ public struct ReaderView: View {
                     handlePageTap(normalizedPoint: normalizedPoint, isZoomed: isZoomed)
                 },
                 onStatusUpdate: { text in
-                    currentHUDText = text
+                    hudStatus.text = text
                 },
                 onImageLoaded: { img in
                     recordPreviewImage(img)
@@ -1771,7 +1878,7 @@ public struct ReaderView: View {
                     handlePageTap(normalizedPoint: normalizedPoint, isZoomed: isZoomed)
                 },
                 onStatusUpdate: { text in
-                    currentHUDText = text
+                    hudStatus.text = text
                 },
                 onImageLoaded: { img in
                     recordPreviewImage(img)
@@ -1819,10 +1926,10 @@ public struct ReaderView: View {
                                     .fixedSize()
                             }
                         }
-                        Text(currentHUDText.isEmpty ? (store.enableImageUpscaler ? store.upscalerConfig.summaryText : "原图显示") : currentHUDText)
-                            .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.8))
-                            .lineLimit(1)
+                        ReaderHUDSubtitleView(
+                            box: hudStatus,
+                            fallbackText: store.enableImageUpscaler ? store.upscalerConfig.summaryText : "原图显示"
+                        )
                     }
 
                     Spacer()
@@ -1834,7 +1941,7 @@ public struct ReaderView: View {
 
                             Button {
                                 if !store.enableImageUpscaler {
-                                    currentHUDText = "请先开启画质增强"
+                                    hudStatus.text = "请先开启画质增强"
                                     showUpscalerSheet = true
                                 } else {
                                     if !isCompareMode && activeLayoutMode == .verticalWebtoon {
@@ -2217,7 +2324,7 @@ public struct ReaderView: View {
                 let generator = UIImpactFeedbackGenerator(style: .rigid)
                 generator.impactOccurred(intensity: 0.65)
                 #endif
-                currentHUDText = goNext ? "已是本话最后一页" : "已是本话第 1 页"
+                hudStatus.text = goNext ? "已是本话最后一页" : "已是本话第 1 页"
                 return
             }
             targetIndex = spreads[targetSpreadIdx].primaryPage.index
@@ -2230,7 +2337,7 @@ public struct ReaderView: View {
             let generator = UIImpactFeedbackGenerator(style: .rigid)
             generator.impactOccurred(intensity: 0.65)
             #endif
-            currentHUDText = goNext ? "已是本话最后一页" : "已是本话第 1 页"
+            hudStatus.text = goNext ? "已是本话最后一页" : "已是本话第 1 页"
             return
         }
 
@@ -2248,7 +2355,7 @@ public struct ReaderView: View {
             if isActiveOverlay {
                 Button {
                     translationManager.resetReaderSession()
-                    currentHUDText = "已切换为原图"
+                    hudStatus.text = "已切换为原图"
                 } label: {
                     Label("显示原图（关闭译文）", systemImage: "eye.slash")
                 }
@@ -2272,10 +2379,10 @@ public struct ReaderView: View {
                 translationManager.config.autoFollowPages.toggle()
                 if translationManager.config.autoFollowPages {
                     translationManager.isOverlayVisible = true
-                    currentHUDText = "已开启自动跟随翻页翻译"
+                    hudStatus.text = "已开启自动跟随翻页翻译"
                     triggerAutoFollowTranslationIfNeeded(for: currentPageIndex)
                 } else {
-                    currentHUDText = "已关闭自动跟随翻页翻译"
+                    hudStatus.text = "已关闭自动跟随翻页翻译"
                 }
             } label: {
                 Label(
@@ -2348,7 +2455,7 @@ public struct ReaderView: View {
 
         translationManager.isOverlayVisible = true
         let engineDesc = translationManager.config.activeEngineSummary
-        currentHUDText = "正在翻译（\(engineDesc)）..."
+        hudStatus.text = "正在翻译（\(engineDesc)）..."
 
         Task {
             var totalBubbles = 0
@@ -2369,7 +2476,7 @@ public struct ReaderView: View {
             }
 
             if totalBubbles > 0 {
-                currentHUDText = "已翻译 \(totalBubbles) 处对白 · \(usedEngine)"
+                hudStatus.text = "已翻译 \(totalBubbles) 处对白 · \(usedEngine)"
                 if translationManager.config.autoFollowPages {
                     let nextIdx = (targets.last?.index ?? currentPageIndex) + 1
                     if pages.indices.contains(nextIdx) {
@@ -2377,9 +2484,9 @@ public struct ReaderView: View {
                     }
                 }
             } else if let err = lastError {
-                currentHUDText = "翻译提示：\(err)"
+                hudStatus.text = "翻译提示：\(err)"
             } else {
-                currentHUDText = "本页未识别到对白文字"
+                hudStatus.text = "本页未识别到对白文字"
             }
         }
     }
@@ -2411,7 +2518,7 @@ public struct ReaderView: View {
                         withAnimation(.easeInOut(duration: 0.2)) {
                             store.readerProgressStyle = style
                         }
-                        currentHUDText = "进度条：\(style.displayName)"
+                        hudStatus.text = "进度条：\(style.displayName)"
                     } label: {
                         Label {
                             Text(style.displayName)
@@ -2428,7 +2535,7 @@ public struct ReaderView: View {
                 withAnimation(.easeInOut(duration: 0.2)) {
                     store.showAmbientProgressInReader.toggle()
                 }
-                currentHUDText = store.showAmbientProgressInReader
+                hudStatus.text = store.showAmbientProgressInReader
                     ? "已开启沉浸态极简进度"
                     : "已开启纯净全屏（隐藏进度）"
             } label: {
@@ -3027,7 +3134,26 @@ public struct ReaderView: View {
     }
 }
 
-private struct VerticalMangaPageCell: View {
+private struct VerticalMangaPageCell: View, Equatable {
+    static func == (lhs: VerticalMangaPageCell, rhs: VerticalMangaPageCell) -> Bool {
+        lhs.page == rhs.page
+            && lhs.allPages.count == rhs.allPages.count
+            && lhs.contentWidth == rhs.contentWidth
+            && lhs.pageSpacing == rhs.pageSpacing
+            && lhs.config == rhs.config
+            && lhs.isEnabled == rhs.isEnabled
+            && lhs.transitionAfterUpscaled == rhs.transitionAfterUpscaled
+            && lhs.filterConfig == rhs.filterConfig
+            && lhs.background == rhs.background
+            && lhs.texture == rhs.texture
+            && lhs.textureOpacity == rhs.textureOpacity
+            && lhs.textureTintOpacity == rhs.textureTintOpacity
+            && lhs.textureGrainDensity == rhs.textureGrainDensity
+            && lhs.textureTarget == rhs.textureTarget
+            && lhs.imageOnlyBackdrop == rhs.imageOnlyBackdrop
+            && lhs.textureReferenceSize == rhs.textureReferenceSize
+    }
+
     let page: MangaPage
     let allPages: [MangaPage]
     let contentWidth: CGFloat
@@ -3233,22 +3359,10 @@ private struct VerticalMangaPageCell: View {
                     }
                 }
 
-                if slot.isUpscaling {
-                    HStack(spacing: 6) {
-                        ProgressView().scaleEffect(0.75).tint(.white)
-                        Text(
-                            slot.upscaleProgress.isEmpty
-                                ? "\(config.model.displayName) 超分中"
-                                : "\(config.model.displayName) 超分中 \(slot.upscaleProgress)"
-                        )
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(.white)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(Color.black.opacity(0.75), in: Capsule())
-                    .padding(8)
-                }
+                WebtoonUpscaleBadgeView(
+                    state: slot.badgeState,
+                    modelName: config.model.displayName
+                )
             } else if let err = slot.errorMessage {
                 ZStack {
                     if shouldApplyPlaceholderTexture {
@@ -3365,7 +3479,8 @@ private struct VerticalMangaPageCell: View {
             config: config,
             isEnabled: isEnabled,
             transitionAfterUpscaled: transitionAfterUpscaled,
-            filterConfig: filterConfig
+            filterConfig: filterConfig,
+            deferRealtimeUpscaleUntilScrollCalm: true
         )
         guard !Task.isCancelled else { return }
         if slot.errorMessage == nil, slot.displayImage != nil {

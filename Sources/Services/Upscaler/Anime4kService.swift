@@ -283,6 +283,9 @@ public actor Anime4kService {
             // 立刻释放当前阶段的 conv2d_* 等全部中间显存（nextTex 已被局部变量强持有）
             pass.releaseIntermediateTextures()
             currentTex = nextTex
+
+            // 条漫高速滚动期间，在 pass 间隙礼让 5ms GPU 时间片给 CoreAnimation 合成帧
+            await ReaderScrollActivityGate.shared.paceForScrollingIfNeeded(milliseconds: 5)
         }
 
         try Task.checkCancellation()
@@ -352,6 +355,7 @@ public actor Anime4kService {
         let xRanges = Self.computeStripRanges(total: inWidth, maxChunk: maxStripSide, step: stepX)
         let yRanges = Self.computeStripRanges(total: inHeight, maxChunk: maxStripSide, step: stepY)
         let totalTiles = max(1, xRanges.count * yRanges.count)
+        let progressThrottler = UpscaleProgressThrottler()
         var completedTiles = 0
 
         // 复用单个小瓦片读回缓冲区（~9~16MB），避免循环内反复 malloc/free
@@ -439,7 +443,12 @@ public actor Anime4kService {
 
                 completedTiles += 1
                 let percent = Int(Double(completedTiles) / Double(totalTiles) * 100)
-                progress?("\(percent)%")
+                if progressThrottler.shouldEmit(percent: percent) {
+                    progress?("\(percent)%")
+                }
+                if completedTiles < totalTiles {
+                    await ReaderScrollActivityGate.shared.paceForScrollingIfNeeded(milliseconds: 7)
+                }
             }
         }
 

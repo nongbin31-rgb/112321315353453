@@ -40,7 +40,8 @@ public final class ImageFilterPipeline: @unchecked Sendable {
     public func process(
         image: UIImage,
         cacheKey: String? = nil,
-        config: ImageFilterConfig
+        config: ImageFilterConfig,
+        prepareForDisplay: Bool = false
     ) -> UIImage {
         // 若没有启用任何滤镜，零开销直通返回原图
         guard config.hasActiveFilters else {
@@ -97,11 +98,12 @@ public final class ImageFilterPipeline: @unchecked Sendable {
             return image
         }
 
-        let resultImage = UIImage(
+        let rawResult = UIImage(
             cgImage: outputCG,
             scale: image.scale,
             orientation: image.imageOrientation
         )
+        let resultImage = prepareForDisplay ? (rawResult.preparingForDisplay() ?? rawResult) : rawResult
 
         // 写入缓存（单张超过 48MB 的超分大图不常驻滤镜缓存，避免与超分 L1 形成双份百兆驻留）
         if let key = fullCacheKey {
@@ -114,15 +116,15 @@ public final class ImageFilterPipeline: @unchecked Sendable {
         return resultImage
     }
 
-    /// 异步处理接口（适合后台高分辨率批量渲染）
+    /// 异步处理接口（后台执行并预上传渲染纹理，适合高分辨率大图不阻塞主线程滚动）
     public func processAsync(
         image: UIImage,
         cacheKey: String? = nil,
         config: ImageFilterConfig
     ) async -> UIImage {
         guard config.hasActiveFilters else { return image }
-        return await Task.detached(priority: .userInitiated) {
-            self.process(image: image, cacheKey: cacheKey, config: config)
+        return await Task.detached(priority: .utility) {
+            self.process(image: image, cacheKey: cacheKey, config: config, prepareForDisplay: true)
         }.value
     }
 

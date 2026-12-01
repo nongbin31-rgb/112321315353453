@@ -67,8 +67,8 @@ public final class Anime4kCoreMLService: @unchecked Sendable {
     private static let overlapMargin: Int = 8
     private static let validBlockSize: Int = inputTileSize - overlapMargin * 2 // 112
 
-    /// 严格串行调度队列，防止多页并发推理导致内存挤爆
-    private let serialQueue = DispatchQueue(label: "com.selfsigned.kedaonlinereader.anime4kcoreml.serial", qos: .userInitiated)
+    /// 严格串行调度队列（.utility QoS 优先保障 120Hz 滚动与 RenderServer 合成帧）
+    private let serialQueue = DispatchQueue(label: "com.selfsigned.kedaonlinereader.anime4kcoreml.serial", qos: .utility)
 
     /// 缓存已编译加载的 MLModel 实例（最多常驻 2 个）
     private var mlModelCache: [String: MLModel] = [:]
@@ -297,7 +297,8 @@ public final class Anime4kCoreMLService: @unchecked Sendable {
 
         let inv255: Float = 1.0 / 255.0
 
-        // 6. 逐批推理并裁去四周 overlap 边距拼回目标大图（固定 shape 零重编译）
+        // 6. 逐批推理并裁去四周 overlap 边距拼回目标大图（固定 shape 零重编译；滚动期间动态微节流）
+        let progressThrottler = UpscaleProgressThrottler()
         var cursor = 0
         while cursor < totalTiles {
             if cancelFlag.isCancelled || !UpscalerRuntimeGuard.shared.isGPUExecutionPermitted {
@@ -372,7 +373,12 @@ public final class Anime4kCoreMLService: @unchecked Sendable {
 
             cursor += batchCount
             let percent = Int(Double(cursor) / Double(totalTiles) * 100)
-            progress?("\(percent)%")
+            if progressThrottler.shouldEmit(percent: percent) {
+                progress?("\(percent)%")
+            }
+            if cursor < totalTiles {
+                ReaderScrollActivityGate.shared.paceBlockingIfScrolling(milliseconds: 6)
+            }
         }
 
         // 提前释放原图缓冲
