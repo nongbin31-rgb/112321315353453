@@ -74,6 +74,7 @@ targets:
                 - epub
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
+        NSLocalNetworkUsageDescription: "用于在局域网内开启 WiFi 传书服务，方便从电脑或其他设备通过浏览器导入与管理本地漫画。"
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         UILaunchStoryboardName: LaunchScreen

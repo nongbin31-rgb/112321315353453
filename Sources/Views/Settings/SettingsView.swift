@@ -7,6 +7,7 @@ public struct SettingsView: View {
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var downloadManager = OfflineDownloadManager.shared
     @ObservedObject private var localLibrary = LocalMangaLibraryManager.shared
+    @ObservedObject private var wifiTransfer = WifiTransferManager.shared
     @ObservedObject private var translationManager = MangaTranslationManager.shared
 
     @State private var cacheSizeText = "计算中..."
@@ -377,6 +378,24 @@ public struct SettingsView: View {
                                     .foregroundStyle(.secondary)
                             } else {
                                 Text("导入")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+
+                    NavigationLink {
+                        WifiTransferView(embeddedInNavigation: true)
+                    } label: {
+                        HStack {
+                            Label("WiFi 局域网传书", systemImage: "wifi")
+                            Spacer()
+                            if let url = wifiTransfer.serverURLString {
+                                Text(url.replacingOccurrences(of: "http://", with: ""))
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.green)
+                            } else {
+                                Text("浏览器管理")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }

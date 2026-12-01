@@ -4,6 +4,7 @@ import SwiftUI
 public struct MangaDetailView: View {
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var downloadManager = OfflineDownloadManager.shared
+    @ObservedObject private var localLibrary = LocalMangaLibraryManager.shared
 
     let manga: Manga
 
@@ -15,18 +16,45 @@ public struct MangaDetailView: View {
     @State private var launchPayload: ReaderLaunchPayload?
     @State private var chapterToDelete: MangaChapter?
     @State private var showingDeleteMangaDownloadsAlert = false
+    @State private var showingLocalVolumeImporter = false
+    @State private var showingLocalMergeSheet = false
+    @State private var localRenameTarget: LocalCollectionRenameTarget?
+    @State private var volumeToDelete: LocalVolumeRecord?
+    @State private var localCollectionNotice: String?
+    @State private var localNoticeDismissTask: Task<Void, Never>?
     @AppStorage("keda_online_detail_chapter_descending_v1") private var isChapterListDescending = false
+    @AppStorage("keda_local_detail_volume_descending_v1") private var isLocalVolumeDescending = false
 
     private var displayedChapters: [MangaChapter] {
         isChapterListDescending ? Array(chapters.reversed()) : chapters
     }
 
+    private var currentLocalRecord: LocalMangaRecord? {
+        let base = resolvedManga ?? manga
+        guard base.sourceID == LocalMangaSource.sourceID || base.coverURL.hasPrefix("localmanga://") else {
+            return nil
+        }
+        return localLibrary.record(for: base.id) ?? localLibrary.recordSnapshot(for: base.id)
+    }
+
     private var currentManga: Manga {
-        resolvedManga ?? manga
+        if let currentLocalRecord {
+            return currentLocalRecord.toManga()
+        }
+        return resolvedManga ?? manga
     }
 
     private var isLocalManga: Bool {
         currentManga.sourceID == LocalMangaSource.sourceID
+            || currentManga.coverURL.hasPrefix("localmanga://")
+    }
+
+    private var localVolumeCount: Int {
+        currentLocalRecord?.volumeCount ?? 1
+    }
+
+    private var mergeableLocalRecords: [LocalMangaRecord] {
+        localLibrary.records.filter { $0.id != currentManga.id }
     }
 
     private var isSaved: Bool {
@@ -51,7 +79,11 @@ public struct MangaDetailView: View {
 
                 configCardsSection
 
-                chaptersSection
+                if isLocalManga, let localRecord = currentLocalRecord {
+                    localVolumeGalleryView(for: localRecord)
+                } else {
+                    chaptersSection
+                }
             }
             .padding(.vertical, 12)
         }
@@ -59,9 +91,91 @@ public struct MangaDetailView: View {
         .navigationTitle("漫画详情")
         .navigationBarTitleDisplayMode(.inline)
         .compatNavigationBarHidden(false)
+        .toolbar {
+            if isLocalManga {
+                ToolbarItem(placement: .topBarTrailing) {
+                    if mergeableLocalRecords.isEmpty {
+                        Button {
+                            showingLocalVolumeImporter = true
+                        } label: {
+                            Image(systemName: "plus")
+                        }
+                        .disabled(localLibrary.isImporting)
+                        .accessibilityLabel("添加分册")
+                    } else {
+                        Menu {
+                            Button {
+                                showingLocalVolumeImporter = true
+                            } label: {
+                                Label("从文件添加新分册…", systemImage: "folder.badge.plus")
+                            }
+
+                            Button {
+                                showingLocalMergeSheet = true
+                            } label: {
+                                Label("合并已导入的本地漫画 (\(mergeableLocalRecords.count))…", systemImage: "rectangle.stack.badge.plus")
+                            }
+
+                            Divider()
+
+                            Button {
+                                localRenameTarget = .collectionTitle(currentTitle: currentManga.title)
+                            } label: {
+                                Label("修改合集标题…", systemImage: "pencil")
+                            }
+                        } label: {
+                            Image(systemName: "plus")
+                        }
+                        .disabled(localLibrary.isImporting)
+                        .accessibilityLabel("添加分册或合并合集")
+                    }
+                }
+            }
+        }
+        .background {
+            Color.clear
+                .sheet(isPresented: $showingLocalVolumeImporter) {
+                    LocalMangaDocumentPicker(
+                        onPick: { urls in
+                            showingLocalVolumeImporter = false
+                            handleAppendLocalVolumeFiles(urls)
+                        },
+                        onCancel: {
+                            showingLocalVolumeImporter = false
+                        }
+                    )
+                    .ignoresSafeArea()
+                }
+        }
+        .sheet(isPresented: $showingLocalMergeSheet) {
+            LocalMangaMergePickerSheet(
+                currentRecordID: currentManga.id,
+                candidates: mergeableLocalRecords
+            ) { selectedSourceIDs in
+                handleMergeLocalRecords(selectedSourceIDs)
+            }
+        }
+        .sheet(item: $localRenameTarget) { target in
+            LocalCollectionRenameSheet(
+                target: target,
+                onSaveCollectionTitle: { newTitle in
+                    localLibrary.renameCollection(recordID: currentManga.id, newTitle: newTitle)
+                    syncLocalDetailFromStore()
+                    showLocalNotice("已更新合集标题")
+                },
+                onSaveVolumeLabel: { volume, customLabel in
+                    localLibrary.renameVolume(in: currentManga.id, volumeID: volume.id, customLabel: customLabel)
+                    syncLocalDetailFromStore()
+                    showLocalNotice(customLabel == nil ? "已恢复自动卷标" : "已更新分册名称")
+                }
+            )
+        }
         .task {
             store.recordHistoryView(manga: currentManga)
             await loadChapters()
+        }
+        .onDisappear {
+            localNoticeDismissTask?.cancel()
         }
         .fullScreenCover(item: $launchPayload) { payload in
             ReaderView(
@@ -72,6 +186,26 @@ public struct MangaDetailView: View {
                 initialPageOffsetRatio: payload.initialPageOffsetRatio
             )
             .environmentObject(store)
+        }
+        .alert(
+            "从设备删除该分册？",
+            isPresented: Binding(
+                get: { volumeToDelete != nil },
+                set: { if !$0 { volumeToDelete = nil } }
+            )
+        ) {
+            Button("取消", role: .cancel) { volumeToDelete = nil }
+            Button("彻底删除", role: .destructive) {
+                if let target = volumeToDelete {
+                    if localLibrary.deleteVolumeFromCollection(recordID: currentManga.id, volumeID: target.id) {
+                        syncLocalDetailFromStore()
+                        showLocalNotice("已删除分册")
+                    }
+                }
+                volumeToDelete = nil
+            }
+        } message: {
+            Text("将永久删除「\(volumeToDelete?.title ?? "")」的本地漫画文件以释放存储空间，合集中的其余分册不受影响。")
         }
         .alert("删除该话离线缓存？", isPresented: Binding(
             get: { chapterToDelete != nil },
@@ -349,7 +483,7 @@ public struct MangaDetailView: View {
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Text("章节列表 (\(chapters.count))")
+                Text(isLocalManga ? "\(localVolumeCount)册" : "章节列表 (\(chapters.count))")
                     .font(.headline)
 
                 if !isLocalManga {
@@ -374,7 +508,7 @@ public struct MangaDetailView: View {
 
                 if isLoading {
                     ProgressView()
-                } else if !chapters.isEmpty {
+                } else if !isLocalManga && !chapters.isEmpty {
                     if chapters.count > 1 {
                         Button {
                             withAnimation(.easeInOut(duration: 0.18)) {
@@ -480,7 +614,7 @@ public struct MangaDetailView: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding()
-            } else {
+            } else if !isLocalManga {
                 LazyVStack(spacing: 8) {
                     ForEach(displayedChapters) { chapter in
                         let saved = store.progress(for: currentManga)
@@ -687,12 +821,169 @@ public struct MangaDetailView: View {
         }
     }
 
+    @ViewBuilder
+    private func localVolumeGalleryView(for localRecord: LocalMangaRecord) -> some View {
+        LocalVolumeGallerySection(
+            record: localRecord,
+            savedProgress: store.progress(for: currentManga),
+            isDescending: isLocalVolumeDescending,
+            isImporting: localLibrary.isImporting,
+            noticeMessage: localCollectionNotice,
+            onToggleOrder: {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    isLocalVolumeDescending.toggle()
+                }
+            },
+            onSelectVolume: { volume in
+                openLocalVolume(volume, in: localRecord)
+            },
+            onRequestAddFiles: {
+                showingLocalVolumeImporter = true
+            },
+            onRenameVolume: { volume, defaultShortLabel in
+                localRenameTarget = .volumeLabel(volume: volume, defaultShortLabel: defaultShortLabel)
+            },
+            onRenameCollection: {
+                localRenameTarget = .collectionTitle(currentTitle: localRecord.title)
+            },
+            onSetCover: { volume in
+                localLibrary.setCollectionCover(recordID: localRecord.id, volumeID: volume.id)
+                syncLocalDetailFromStore()
+                showLocalNotice("已设为合集主封面")
+            },
+            onMoveVolume: { volume, offset in
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    localLibrary.moveVolume(in: localRecord.id, volumeID: volume.id, offset: offset)
+                }
+                syncLocalDetailFromStore()
+            },
+            onAutoSortVolumes: {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    localLibrary.sortCollectionVolumesNaturally(recordID: localRecord.id)
+                }
+                syncLocalDetailFromStore()
+                showLocalNotice("已按卷号重新排序")
+            },
+            onSplitVolume: { volume in
+                let result = store.splitLocalVolumeToBookshelf(from: localRecord.id, volumeID: volume.id)
+                if let updated = result.updatedCollection {
+                    resolvedManga = updated.manga
+                    chapters = updated.chapters
+                }
+                if result.standalone != nil {
+                    showLocalNotice("已拆分为独立漫画并放入书架")
+                }
+            },
+            onDeleteVolume: { volume in
+                volumeToDelete = volume
+            }
+        )
+    }
+
+    private func openLocalVolume(_ volume: LocalVolumeRecord, in record: LocalMangaRecord) {
+        let readerChapters = record.buildReaderChapters()
+        guard !readerChapters.isEmpty else { return }
+        if chapters != readerChapters {
+            chapters = readerChapters
+        }
+
+        let volumeChapterIDs = Set(volume.chapterIDs)
+        let saved = store.progress(for: currentManga)
+
+        // 若点击的分册恰好是当前阅读中的分册且尚未读完，则精准恢复至上次页码与长图偏移
+        if let saved,
+           volumeChapterIDs.contains(saved.chapterID),
+           !saved.isChapterFinished,
+           let matchedChapter = readerChapters.first(where: { $0.id == saved.chapterID }) {
+            launchPayload = ReaderLaunchPayload(
+                chapters: readerChapters,
+                initialChapter: matchedChapter,
+                initialPageIndex: saved.pageIndex,
+                initialPageOffsetRatio: saved.pageOffsetRatio
+            )
+            return
+        }
+
+        // 否则从该分册的第一章第 1 页开始阅读
+        if let firstChapter = readerChapters.first(where: { volumeChapterIDs.contains($0.id) }) ?? readerChapters.first {
+            launchPayload = ReaderLaunchPayload(
+                chapters: readerChapters,
+                initialChapter: firstChapter,
+                initialPageIndex: 0,
+                initialPageOffsetRatio: nil
+            )
+        }
+    }
+
+    private func handleAppendLocalVolumeFiles(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        let recordID = currentManga.id
+        Task {
+            let outcome = await store.appendFilesToLocalCollection(recordID: recordID, urls: urls)
+            if let updatedManga = outcome.manga {
+                resolvedManga = updatedManga
+                chapters = outcome.chapters
+            }
+            if outcome.addedCount > 0 {
+                if outcome.failedNames.isEmpty {
+                    showLocalNotice("已添加 \(outcome.addedCount) 册并自动入柜")
+                } else {
+                    showLocalNotice("入柜 \(outcome.addedCount) 册，失败 \(outcome.failedNames.count) 个")
+                }
+            } else if let firstFail = outcome.failedNames.first {
+                showLocalNotice("添加失败：\(firstFail)")
+            }
+        }
+    }
+
+    private func handleMergeLocalRecords(_ sourceIDs: [String]) {
+        guard !sourceIDs.isEmpty else { return }
+        let recordID = currentManga.id
+        let outcome = store.mergeLocalRecordsIntoCollection(targetID: recordID, sourceIDs: sourceIDs)
+        if let updatedManga = outcome.manga {
+            resolvedManga = updatedManga
+            chapters = outcome.chapters
+        }
+        if outcome.addedCount > 0 {
+            showLocalNotice("已合并 \(outcome.addedCount) 册并自动排序")
+        }
+    }
+
+    private func syncLocalDetailFromStore() {
+        if let synced = store.refreshLocalCollectionState(recordID: currentManga.id) {
+            resolvedManga = synced.manga
+            chapters = synced.chapters
+        }
+    }
+
+    private func showLocalNotice(_ message: String) {
+        localNoticeDismissTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.18)) {
+            localCollectionNotice = message
+        }
+        localNoticeDismissTask = Task {
+            try? await Task.sleep(nanoseconds: 2_600_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    localCollectionNotice = nil
+                }
+            }
+        }
+    }
+
     private var cleanTags: [String] {
         MangaSerialStatusHelper.sanitizeTags(currentManga.tags)
     }
 
     private var detailStatusDescriptor: MangaDetailStatusDescriptor {
-        MangaSerialStatusHelper.resolveDetailStatus(
+        if isLocalManga {
+            let badge = localVolumeCount > 1
+                ? "单行本合集 · 共 \(localVolumeCount) 册"
+                : "单行本 · 共 1 册"
+            return MangaDetailStatusDescriptor(badgeText: badge, statusKind: .singleVolume)
+        }
+        return MangaSerialStatusHelper.resolveDetailStatus(
             manga: currentManga,
             chapters: chapters,
             category: store.detectedCategory(for: currentManga)

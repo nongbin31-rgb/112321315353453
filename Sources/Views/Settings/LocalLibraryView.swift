@@ -4,6 +4,7 @@ import SwiftUI
 public struct LocalLibraryView: View {
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var library = LocalMangaLibraryManager.shared
+    @ObservedObject private var wifiTransfer = WifiTransferManager.shared
 
     @State private var showingImporter = false
     @State private var showingClearAllAlert = false
@@ -35,8 +36,26 @@ public struct LocalLibraryView: View {
                     }
                 }
                 .disabled(library.isImporting)
+
+                NavigationLink {
+                    WifiTransferView(embeddedInNavigation: true)
+                } label: {
+                    HStack {
+                        Label("WiFi 局域网传书", systemImage: "wifi")
+                        Spacer()
+                        if let url = wifiTransfer.serverURLString {
+                            Text(url.replacingOccurrences(of: "http://", with: ""))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.green)
+                        } else {
+                            Text("电脑拖拽 / 散图转 CBZ")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
             } footer: {
-                Text("支持一次多选导入多个 .cbz、.zip、.pdf 或 .epub 漫画文件，也支持在系统「文件」App 中选择用 FirstLove 直接打开。导入后无需解压占双倍空间，且完整支持 AI 超分、滤镜与全部翻页特效。")
+                Text("支持从「文件」多选导入 .cbz / .zip / .pdf / .epub，或开启「WiFi 局域网传书」在电脑浏览器拖拽上传多卷合集文件夹与散装图片目录（自动无损封装为 CBZ）。")
             }
 
             if let noticeText {
@@ -88,7 +107,7 @@ public struct LocalLibraryView: View {
                                                 )
                                                 .foregroundColor(.accentColor)
 
-                                            Text("\(record.chapterCount)话 · \(record.pageCount)页 · \(OfflineDownloadManager.formatBytes(record.fileSizeBytes))")
+                                            Text("\(record.volumeCount)册 · \(record.pageCount)页 · \(OfflineDownloadManager.formatBytes(record.fileSizeBytes))")
                                                 .font(.caption2.monospacedDigit())
                                                 .foregroundStyle(.secondary)
                                                 .lineLimit(1)
@@ -193,9 +212,7 @@ public struct LocalLibraryView: View {
         let manga = record.toManga()
         if !store.isInBookshelf(manga) {
             store.toggleBookshelf(manga)
-            let chapters = record.chapters.map {
-                MangaChapter(id: $0.id, mangaID: record.id, title: $0.title, number: $0.number)
-            }
+            let chapters = record.buildReaderChapters()
             store.syncBookshelfChapterMeta(manga: manga, chapters: chapters, markUnreadIfIncreased: false)
             noticeText = "已将「\(record.title)」放回书架"
         }

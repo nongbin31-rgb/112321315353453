@@ -13,10 +13,13 @@ public struct KedaOnlineReaderApp: App {
                 .environmentObject(store)
                 .onAppear {
                     store.applyWindowInterfaceStyle()
+                    WifiTransferManager.shared.bindAndAutoStartIfNeeded(store: store)
                 }
                 .onChange(of: scenePhase) { newPhase in
                     if newPhase == .active {
                         store.applyWindowInterfaceStyle()
+                        WifiTransferManager.shared.bind(store: store)
+                        WifiTransferManager.shared.refreshNetworkAddress()
                     }
                 }
         }

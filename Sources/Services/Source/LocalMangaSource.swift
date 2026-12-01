@@ -1,6 +1,6 @@
 import Foundation
 
-/// 本地漫画库标准图源适配器（接入 MangaSourceProtocol，无缝复用阅读器/超分/滤镜/书架）
+/// 本地漫画库标准图源适配器（接入 MangaSourceProtocol，无缝复用阅读器/超分/滤镜/书架，支持单册与多册合集）
 public struct LocalMangaSource: MangaSourceProtocol {
     public static let sourceID = "builtin-local-source"
 
@@ -33,15 +33,7 @@ public struct LocalMangaSource: MangaSourceProtocol {
         guard let record = LocalMangaLibraryManager.shared.recordSnapshot(for: manga.id) else {
             throw MangaSourceError.decodingFailed("本地漫画文件不存在或已被删除")
         }
-        let chapters = record.chapters.map { ch in
-            MangaChapter(
-                id: ch.id,
-                mangaID: record.id,
-                title: ch.title,
-                number: ch.number
-            )
-        }
-        return (record.toManga(), chapters)
+        return (record.toManga(), record.buildReaderChapters())
     }
 
     public func fetchChapters(for manga: Manga) async throws -> [MangaChapter] {
@@ -54,35 +46,47 @@ public struct LocalMangaSource: MangaSourceProtocol {
             throw MangaSourceError.decodingFailed("本地漫画文件不存在或已被删除")
         }
 
-        switch record.format {
-        case .cbz, .zip, .epub:
-            guard let chIdx = record.chapters.firstIndex(where: { $0.id == chapter.id }) else {
-                return []
-            }
-            let entries = record.chapters[chIdx].zipEntries
-            return entries.indices.map { pageIdx in
-                MangaPage(
-                    index: pageIdx,
-                    imageURL: LocalMangaLibraryManager.zipPageURLString(
-                        mangaID: record.id,
-                        chapterIndex: chIdx,
-                        pageIndex: pageIdx
-                    )
-                )
-            }
+        // 在合集的所有分册中定位当前章节所属的分册与子章节下标
+        for vol in record.resolvedVolumes {
+            switch vol.format {
+            case .cbz, .zip, .epub:
+                if let chIdx = vol.chapters.firstIndex(where: { $0.id == chapter.id }) {
+                    let entries = vol.chapters[chIdx].zipEntries
+                    return entries.indices.map { pageIdx in
+                        MangaPage(
+                            index: pageIdx,
+                            imageURL: LocalMangaLibraryManager.volumeZipPageURLString(
+                                mangaID: record.id,
+                                volumeID: vol.id,
+                                chapterIndex: chIdx,
+                                pageIndex: pageIdx
+                            )
+                        )
+                    }
+                } else if vol.chapters.isEmpty && "\(vol.id)::vol0" == chapter.id {
+                    return []
+                }
 
-        case .pdf:
-            let count = record.chapters.first?.pdfPageCount ?? record.pageCount
-            guard count > 0 else { return [] }
-            return (0..<count).map { pageIdx in
-                MangaPage(
-                    index: pageIdx,
-                    imageURL: LocalMangaLibraryManager.pdfPageURLString(
-                        mangaID: record.id,
-                        pageIndex: pageIdx
-                    )
-                )
+            case .pdf:
+                let matched = vol.chapters.contains(where: { $0.id == chapter.id })
+                    || "\(vol.id)::vol0" == chapter.id
+                if matched {
+                    let count = vol.chapters.first?.pdfPageCount ?? vol.pageCount
+                    guard count > 0 else { return [] }
+                    return (0..<count).map { pageIdx in
+                        MangaPage(
+                            index: pageIdx,
+                            imageURL: LocalMangaLibraryManager.volumePdfPageURLString(
+                                mangaID: record.id,
+                                volumeID: vol.id,
+                                pageIndex: pageIdx
+                            )
+                        )
+                    }
+                }
             }
         }
+
+        return []
     }
 }

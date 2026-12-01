@@ -13,6 +13,8 @@ public struct BookshelfView: View {
     @State private var showingGroupManagerSheet = false
     @State private var groupPickerContext: BookshelfGroupPickerContext?
     @State private var showingLocalFileImporter = false
+    @State private var showingWifiTransferSheet = false
+    @ObservedObject private var wifiTransfer = WifiTransferManager.shared
 
     // 批量管理多选状态
     @State private var isEditing = false
@@ -327,6 +329,10 @@ public struct BookshelfView: View {
                         )
                         .ignoresSafeArea()
                     }
+                    .sheet(isPresented: $showingWifiTransferSheet) {
+                        WifiTransferView(embeddedInNavigation: false)
+                            .environmentObject(store)
+                    }
             }
             .onAppear {
                 scheduleSilentChapterSyncIfNeeded()
@@ -414,18 +420,40 @@ public struct BookshelfView: View {
                     .accessibilityLabel("进入批量管理")
                 }
 
-                Button {
-                    showingLocalFileImporter = true
+                Menu {
+                    Button {
+                        showingWifiTransferSheet = true
+                    } label: {
+                        Label(
+                            wifiTransfer.isRunning ? "WiFi 局域网传书（运行中）" : "WiFi 局域网传书",
+                            systemImage: "wifi"
+                        )
+                    }
+
+                    Button {
+                        showingLocalFileImporter = true
+                    } label: {
+                        Label("从「文件」导入 (CBZ / ZIP / PDF / EPUB)", systemImage: "doc.badge.plus")
+                    }
                 } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .frame(width: 32, height: 32)
-                        .background(Color(uiColor: .secondarySystemFill), in: Circle())
-                        .contentShape(Circle())
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 32, height: 32)
+                            .background(Color(uiColor: .secondarySystemFill), in: Circle())
+                            .contentShape(Circle())
+
+                        if wifiTransfer.isRunning {
+                            Circle()
+                                .fill(Color.green)
+                                .frame(width: 8, height: 8)
+                                .overlay(Circle().stroke(Color(uiColor: .systemBackground), lineWidth: 1.5))
+                                .offset(x: 1, y: -1)
+                        }
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("导入本地漫画")
+                .accessibilityLabel("导入本地漫画或局域网传书")
 
                 bookshelfOptionsMenu
 
@@ -892,6 +920,16 @@ public struct BookshelfView: View {
                 showingLocalFileImporter = true
             } label: {
                 Label("导入本地漫画 (CBZ / ZIP / PDF)", systemImage: "doc.badge.plus")
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+            }
+            .buttonStyle(.bordered)
+
+            Button {
+                showingWifiTransferSheet = true
+            } label: {
+                Label("WiFi 局域网传书", systemImage: "wifi")
                     .font(.subheadline.weight(.semibold))
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)

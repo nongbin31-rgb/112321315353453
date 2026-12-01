@@ -881,7 +881,7 @@ public final class AppStore: ObservableObject {
         return sources.first(where: { $0.id == sourceID })?.name ?? "在线源"
     }
 
-    /// 统一导入本地 CBZ / ZIP / PDF 漫画，并自动加入书架与同步章节快照
+    /// 统一导入本地 CBZ / ZIP / PDF / EPUB 漫画，并自动加入书架与同步章节快照
     @discardableResult
     public func importLocalMangaFiles(urls: [URL]) async -> (imported: [Manga], failedNames: [String]) {
         let result = await LocalMangaLibraryManager.shared.importFiles(from: urls)
@@ -891,13 +891,203 @@ public final class AppStore: ObservableObject {
                 bookshelfAddedAt[manga.compositeKey] = Date()
             }
             if let record = LocalMangaLibraryManager.shared.recordSnapshot(for: manga.id) {
-                let chapters = record.chapters.map {
-                    MangaChapter(id: $0.id, mangaID: record.id, title: $0.title, number: $0.number)
-                }
+                let chapters = record.buildReaderChapters()
                 syncBookshelfChapterMeta(manga: manga, chapters: chapters, markUnreadIfIncreased: false)
             }
         }
         return result
+    }
+
+    /// 从系统文件导入新分册并追加到当前本地漫画合集，自动同步书架、阅读进度与浏览足迹
+    public func appendFilesToLocalCollection(
+        recordID: String,
+        urls: [URL]
+    ) async -> (manga: Manga?, chapters: [MangaChapter], addedCount: Int, failedNames: [String]) {
+        let outcome = await LocalMangaLibraryManager.shared.appendFilesToCollection(
+            recordID: recordID,
+            from: urls
+        )
+        if let synced = refreshLocalCollectionState(recordID: recordID) {
+            return (synced.manga, synced.chapters, outcome.addedCount, outcome.failedNames)
+        }
+        return (nil, [], outcome.addedCount, outcome.failedNames)
+    }
+
+    /// 将已导入的其他本地漫画合并入当前本地漫画合集，并清理原散落条目
+    public func mergeLocalRecordsIntoCollection(
+        targetID: String,
+        sourceIDs: [String]
+    ) -> (manga: Manga?, chapters: [MangaChapter], addedCount: Int) {
+        let targetKey = "\(LocalMangaSource.sourceID)::\(targetID)"
+        let sourceKeys: [String] = sourceIDs
+            .filter { $0 != targetID }
+            .map { "\(LocalMangaSource.sourceID)::\($0)" }
+
+        // 若当前目标合集尚无阅读进度，而待合并分册中有最新阅读进度，则保留该进度
+        var candidateProgress: ReadingProgress?
+        if progressMap[targetKey] == nil {
+            for sKey in sourceKeys {
+                if let p = progressMap[sKey] {
+                    if candidateProgress == nil || p.updatedAt > candidateProgress!.updatedAt {
+                        candidateProgress = p
+                    }
+                }
+            }
+        }
+
+        let addedCount = LocalMangaLibraryManager.shared.mergeRecordsIntoCollection(
+            targetID: targetID,
+            sourceIDs: sourceIDs
+        )
+        guard addedCount > 0 else {
+            let current = refreshLocalCollectionState(recordID: targetID)
+            return (current?.manga, current?.chapters ?? [], 0)
+        }
+
+        _ = removeFromBookshelf(keys: Set(sourceKeys))
+        for sKey in sourceKeys {
+            progressMap.removeValue(forKey: sKey)
+            bookshelfChapterMeta.removeValue(forKey: sKey)
+            removeHistory(key: sKey)
+        }
+
+        if let migrated = candidateProgress,
+           let record = LocalMangaLibraryManager.shared.recordSnapshot(for: targetID) {
+            let newChapters = record.buildReaderChapters()
+            let chIdx = newChapters.firstIndex(where: { $0.id == migrated.chapterID }) ?? 0
+            progressMap[targetKey] = ReadingProgress(
+                mangaKey: targetKey,
+                chapterID: migrated.chapterID,
+                chapterTitle: newChapters.indices.contains(chIdx) ? newChapters[chIdx].title : migrated.chapterTitle,
+                pageIndex: migrated.pageIndex,
+                totalPages: migrated.totalPages,
+                chapterIndex: chIdx,
+                totalChapters: max(newChapters.count, 1),
+                pageOffsetRatio: migrated.pageOffsetRatio,
+                isAtChapterBottom: migrated.isAtChapterBottom,
+                updatedAt: migrated.updatedAt
+            )
+        }
+
+        if let synced = refreshLocalCollectionState(recordID: targetID) {
+            return (synced.manga, synced.chapters, addedCount)
+        }
+        return (nil, [], addedCount)
+    }
+
+    /// 将合集中的某一册重新拆分为独立漫画并放回书架
+    public func splitLocalVolumeToBookshelf(
+        from recordID: String,
+        volumeID: String
+    ) -> (updatedCollection: (manga: Manga, chapters: [MangaChapter])?, standalone: Manga?) {
+        let standalone = LocalMangaLibraryManager.shared.splitVolumeAsStandalone(
+            from: recordID,
+            volumeID: volumeID
+        )
+        if let standalone {
+            if !isInBookshelf(standalone) {
+                bookshelf.insert(standalone, at: 0)
+                bookshelfAddedAt[standalone.compositeKey] = Date()
+            }
+            if let standaloneRec = LocalMangaLibraryManager.shared.recordSnapshot(for: standalone.id) {
+                syncBookshelfChapterMeta(
+                    manga: standalone,
+                    chapters: standaloneRec.buildReaderChapters(),
+                    markUnreadIfIncreased: false
+                )
+            }
+        }
+        let updated = refreshLocalCollectionState(recordID: recordID)
+        return (updated, standalone)
+    }
+
+    /// 重命名本地漫画合集主标题，并同步刷新书架与阅读历史
+    @discardableResult
+    public func renameLocalMangaCollection(recordID: String, newTitle: String) -> Bool {
+        let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              LocalMangaLibraryManager.shared.record(for: recordID) != nil else {
+            return false
+        }
+        LocalMangaLibraryManager.shared.renameCollection(recordID: recordID, newTitle: trimmed)
+        _ = refreshLocalCollectionState(recordID: recordID)
+        return true
+    }
+
+    /// 彻底删除本地漫画条目（含物理文件、书架收藏、进度与历史）
+    @discardableResult
+    public func deleteLocalMangaCollectionCompletely(recordID: String) -> Bool {
+        guard let record = LocalMangaLibraryManager.shared.record(for: recordID) else {
+            return false
+        }
+        let key = record.toManga().compositeKey
+        _ = removeFromBookshelf(keys: [key])
+        progressMap.removeValue(forKey: key)
+        bookshelfChapterMeta.removeValue(forKey: key)
+        removeHistory(key: key)
+        LocalMangaLibraryManager.shared.deleteRecord(id: recordID)
+        return true
+    }
+
+    /// 从多册合集中彻底删除单个分册（若仅剩 1 册则整部删除）
+    @discardableResult
+    public func deleteLocalMangaVolumeCompletely(recordID: String, volumeID: String) -> Bool {
+        guard let record = LocalMangaLibraryManager.shared.record(for: recordID) else {
+            return false
+        }
+        if record.resolvedVolumes.count <= 1 {
+            return deleteLocalMangaCollectionCompletely(recordID: recordID)
+        }
+        let ok = LocalMangaLibraryManager.shared.deleteVolumeFromCollection(
+            recordID: recordID,
+            volumeID: volumeID
+        )
+        if ok {
+            _ = refreshLocalCollectionState(recordID: recordID)
+        }
+        return ok
+    }
+
+    /// 刷新本地漫画合集在书架、章节快照、阅读进度与浏览历史中的最新元数据
+    @discardableResult
+    public func refreshLocalCollectionState(recordID: String) -> (manga: Manga, chapters: [MangaChapter])? {
+        guard let record = LocalMangaLibraryManager.shared.recordSnapshot(for: recordID) else {
+            return nil
+        }
+        let updatedManga = record.toManga()
+        let updatedChapters = record.buildReaderChapters()
+        let key = updatedManga.compositeKey
+
+        if isInBookshelf(updatedManga) {
+            syncBookshelfChapterMeta(
+                manga: updatedManga,
+                chapters: updatedChapters,
+                markUnreadIfIncreased: false
+            )
+        } else {
+            reconcileReadingProgress(
+                for: key,
+                chapters: updatedChapters,
+                previousChapterCount: nil,
+                didIncrease: false
+            )
+        }
+
+        if let hIdx = readingHistory.firstIndex(where: { $0.id == key }) {
+            let old = readingHistory[hIdx]
+            readingHistory[hIdx] = ReadingHistoryItem(
+                manga: updatedManga,
+                viewedAt: old.viewedAt,
+                lastChapterID: old.lastChapterID,
+                lastChapterTitle: old.lastChapterTitle,
+                lastPageIndex: old.lastPageIndex,
+                lastTotalPages: old.lastTotalPages,
+                lastPageOffsetRatio: old.lastPageOffsetRatio,
+                lastIsAtChapterBottom: old.lastIsAtChapterBottom
+            )
+        }
+
+        return (updatedManga, updatedChapters)
     }
 
     /// 记录浏览漫画详情（同本自动去重置顶并保留已有阅读章节页码与长图偏移）
