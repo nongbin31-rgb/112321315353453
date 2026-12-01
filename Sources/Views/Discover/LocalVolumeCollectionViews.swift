@@ -110,7 +110,7 @@ public struct LocalVolumeGallerySection: View {
             }
             return .reading(
                 currentPage: savedProgress.pageIndex,
-                totalPages: max(savedProgress.totalPages, volume.pageCount)
+                totalPages: max(savedProgress.totalPages ?? 0, volume.pageCount)
             )
         }
         return .inCabinet

@@ -62,6 +62,106 @@ public struct MangaDetailView: View {
     }
 
     public var body: some View {
+        detailContentWithNavigation
+            .background {
+                Color.clear
+                    .sheet(isPresented: $showingLocalVolumeImporter) {
+                        LocalMangaDocumentPicker(
+                            onPick: { urls in
+                                showingLocalVolumeImporter = false
+                                handleAppendLocalVolumeFiles(urls)
+                            },
+                            onCancel: {
+                                showingLocalVolumeImporter = false
+                            }
+                        )
+                        .ignoresSafeArea()
+                    }
+            }
+            .sheet(isPresented: $showingLocalMergeSheet) {
+                LocalMangaMergePickerSheet(
+                    currentRecordID: currentManga.id,
+                    candidates: mergeableLocalRecords
+                ) { selectedSourceIDs in
+                    handleMergeLocalRecords(selectedSourceIDs)
+                }
+            }
+            .sheet(item: $localRenameTarget) { target in
+                LocalCollectionRenameSheet(
+                    target: target,
+                    onSaveCollectionTitle: { newTitle in
+                        localLibrary.renameCollection(recordID: currentManga.id, newTitle: newTitle)
+                        syncLocalDetailFromStore()
+                        showLocalNotice("已更新合集标题")
+                    },
+                    onSaveVolumeLabel: { volume, customLabel in
+                        localLibrary.renameVolume(in: currentManga.id, volumeID: volume.id, customLabel: customLabel)
+                        syncLocalDetailFromStore()
+                        showLocalNotice(customLabel == nil ? "已恢复自动卷标" : "已更新分册名称")
+                    }
+                )
+            }
+            .fullScreenCover(item: $launchPayload) { payload in
+                ReaderView(
+                    manga: currentManga,
+                    chapters: payload.chapters,
+                    initialChapter: payload.initialChapter,
+                    initialPageIndex: payload.initialPageIndex,
+                    initialPageOffsetRatio: payload.initialPageOffsetRatio
+                )
+                .environmentObject(store)
+            }
+            .alert(
+                "从设备删除该分册？",
+                isPresented: Binding(
+                    get: { volumeToDelete != nil },
+                    set: { if !$0 { volumeToDelete = nil } }
+                )
+            ) {
+                Button("取消", role: .cancel) { volumeToDelete = nil }
+                Button("彻底删除", role: .destructive) {
+                    if let target = volumeToDelete {
+                        if localLibrary.deleteVolumeFromCollection(recordID: currentManga.id, volumeID: target.id) {
+                            syncLocalDetailFromStore()
+                            showLocalNotice("已删除分册")
+                        }
+                    }
+                    volumeToDelete = nil
+                }
+            } message: {
+                Text("将永久删除「\(volumeToDelete?.title ?? "")」的本地漫画文件以释放存储空间，合集中的其余分册不受影响。")
+            }
+            .alert("删除该话离线缓存？", isPresented: Binding(
+                get: { chapterToDelete != nil },
+                set: { if !$0 { chapterToDelete = nil } }
+            )) {
+                Button("取消", role: .cancel) { chapterToDelete = nil }
+                Button("删除", role: .destructive) {
+                    if let target = chapterToDelete {
+                        downloadManager.deleteChapter(mangaKey: currentManga.compositeKey, chapterID: target.id)
+                        if isOfflineFallback {
+                            chapters = downloadManager.offlineChapters(for: currentManga.compositeKey)
+                        }
+                    }
+                    chapterToDelete = nil
+                }
+            } message: {
+                Text("将移除「\(chapterToDelete?.title ?? "")」的本地离线图片并释放空间，阅读进度不受影响。")
+            }
+            .alert("清空本漫离线缓存？", isPresented: $showingDeleteMangaDownloadsAlert) {
+                Button("取消", role: .cancel) {}
+                Button("清空", role: .destructive) {
+                    downloadManager.deleteManga(mangaKey: currentManga.compositeKey)
+                    if isOfflineFallback {
+                        chapters = []
+                    }
+                }
+            } message: {
+                Text("将删除《\(currentManga.title)》的所有已下载离线章节，释放设备存储空间。")
+            }
+    }
+
+    private var detailContentWithNavigation: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 headerSection
@@ -91,85 +191,9 @@ public struct MangaDetailView: View {
         .navigationTitle("漫画详情")
         .navigationBarTitleDisplayMode(.inline)
         .compatNavigationBarHidden(false)
-        .toolbar {
-            if isLocalManga {
-                ToolbarItem(placement: .topBarTrailing) {
-                    if mergeableLocalRecords.isEmpty {
-                        Button {
-                            showingLocalVolumeImporter = true
-                        } label: {
-                            Image(systemName: "plus")
-                        }
-                        .disabled(localLibrary.isImporting)
-                        .accessibilityLabel("添加分册")
-                    } else {
-                        Menu {
-                            Button {
-                                showingLocalVolumeImporter = true
-                            } label: {
-                                Label("从文件添加新分册…", systemImage: "folder.badge.plus")
-                            }
-
-                            Button {
-                                showingLocalMergeSheet = true
-                            } label: {
-                                Label("合并已导入的本地漫画 (\(mergeableLocalRecords.count))…", systemImage: "rectangle.stack.badge.plus")
-                            }
-
-                            Divider()
-
-                            Button {
-                                localRenameTarget = .collectionTitle(currentTitle: currentManga.title)
-                            } label: {
-                                Label("修改合集标题…", systemImage: "pencil")
-                            }
-                        } label: {
-                            Image(systemName: "plus")
-                        }
-                        .disabled(localLibrary.isImporting)
-                        .accessibilityLabel("添加分册或合并合集")
-                    }
-                }
-            }
-        }
-        .background {
-            Color.clear
-                .sheet(isPresented: $showingLocalVolumeImporter) {
-                    LocalMangaDocumentPicker(
-                        onPick: { urls in
-                            showingLocalVolumeImporter = false
-                            handleAppendLocalVolumeFiles(urls)
-                        },
-                        onCancel: {
-                            showingLocalVolumeImporter = false
-                        }
-                    )
-                    .ignoresSafeArea()
-                }
-        }
-        .sheet(isPresented: $showingLocalMergeSheet) {
-            LocalMangaMergePickerSheet(
-                currentRecordID: currentManga.id,
-                candidates: mergeableLocalRecords
-            ) { selectedSourceIDs in
-                handleMergeLocalRecords(selectedSourceIDs)
-            }
-        }
-        .sheet(item: $localRenameTarget) { target in
-            LocalCollectionRenameSheet(
-                target: target,
-                onSaveCollectionTitle: { newTitle in
-                    localLibrary.renameCollection(recordID: currentManga.id, newTitle: newTitle)
-                    syncLocalDetailFromStore()
-                    showLocalNotice("已更新合集标题")
-                },
-                onSaveVolumeLabel: { volume, customLabel in
-                    localLibrary.renameVolume(in: currentManga.id, volumeID: volume.id, customLabel: customLabel)
-                    syncLocalDetailFromStore()
-                    showLocalNotice(customLabel == nil ? "已恢复自动卷标" : "已更新分册名称")
-                }
-            )
-        }
+        .modifier(LocalTrailingToolbarModifier(isEnabled: isLocalManga) {
+            localTrailingPlusControl
+        })
         .task {
             store.recordHistoryView(manga: currentManga)
             await loadChapters()
@@ -177,63 +201,44 @@ public struct MangaDetailView: View {
         .onDisappear {
             localNoticeDismissTask?.cancel()
         }
-        .fullScreenCover(item: $launchPayload) { payload in
-            ReaderView(
-                manga: currentManga,
-                chapters: payload.chapters,
-                initialChapter: payload.initialChapter,
-                initialPageIndex: payload.initialPageIndex,
-                initialPageOffsetRatio: payload.initialPageOffsetRatio
-            )
-            .environmentObject(store)
-        }
-        .alert(
-            "从设备删除该分册？",
-            isPresented: Binding(
-                get: { volumeToDelete != nil },
-                set: { if !$0 { volumeToDelete = nil } }
-            )
-        ) {
-            Button("取消", role: .cancel) { volumeToDelete = nil }
-            Button("彻底删除", role: .destructive) {
-                if let target = volumeToDelete {
-                    if localLibrary.deleteVolumeFromCollection(recordID: currentManga.id, volumeID: target.id) {
-                        syncLocalDetailFromStore()
-                        showLocalNotice("已删除分册")
-                    }
-                }
-                volumeToDelete = nil
+    }
+
+    @ViewBuilder
+    private var localTrailingPlusControl: some View {
+        if mergeableLocalRecords.isEmpty {
+            Button {
+                showingLocalVolumeImporter = true
+            } label: {
+                Image(systemName: "plus")
             }
-        } message: {
-            Text("将永久删除「\(volumeToDelete?.title ?? "")」的本地漫画文件以释放存储空间，合集中的其余分册不受影响。")
-        }
-        .alert("删除该话离线缓存？", isPresented: Binding(
-            get: { chapterToDelete != nil },
-            set: { if !$0 { chapterToDelete = nil } }
-        )) {
-            Button("取消", role: .cancel) { chapterToDelete = nil }
-            Button("删除", role: .destructive) {
-                if let target = chapterToDelete {
-                    downloadManager.deleteChapter(mangaKey: currentManga.compositeKey, chapterID: target.id)
-                    if isOfflineFallback {
-                        chapters = downloadManager.offlineChapters(for: currentManga.compositeKey)
-                    }
+            .disabled(localLibrary.isImporting)
+            .accessibilityLabel("添加分册")
+        } else {
+            Menu {
+                Button {
+                    showingLocalVolumeImporter = true
+                } label: {
+                    Label("从文件添加新分册…", systemImage: "folder.badge.plus")
                 }
-                chapterToDelete = nil
-            }
-        } message: {
-            Text("将移除「\(chapterToDelete?.title ?? "")」的本地离线图片并释放空间，阅读进度不受影响。")
-        }
-        .alert("清空本漫离线缓存？", isPresented: $showingDeleteMangaDownloadsAlert) {
-            Button("取消", role: .cancel) {}
-            Button("清空", role: .destructive) {
-                downloadManager.deleteManga(mangaKey: currentManga.compositeKey)
-                if isOfflineFallback {
-                    chapters = []
+
+                Button {
+                    showingLocalMergeSheet = true
+                } label: {
+                    Label("合并已导入的本地漫画 (\(mergeableLocalRecords.count))…", systemImage: "rectangle.stack.badge.plus")
                 }
+
+                Divider()
+
+                Button {
+                    localRenameTarget = .collectionTitle(currentTitle: currentManga.title)
+                } label: {
+                    Label("修改合集标题…", systemImage: "pencil")
+                }
+            } label: {
+                Image(systemName: "plus")
             }
-        } message: {
-            Text("将删除《\(currentManga.title)》的所有已下载离线章节，释放设备存储空间。")
+            .disabled(localLibrary.isImporting)
+            .accessibilityLabel("添加分册或合并合集")
         }
     }
 
@@ -1068,6 +1073,23 @@ private struct InsetCardModifier: ViewModifier {
                         lineWidth: 0.8
                     )
             )
+    }
+}
+
+private struct LocalTrailingToolbarModifier<TrailingContent: View>: ViewModifier {
+    let isEnabled: Bool
+    @ViewBuilder let trailingContent: () -> TrailingContent
+
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content.toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    trailingContent()
+                }
+            }
+        } else {
+            content
+        }
     }
 }
 
