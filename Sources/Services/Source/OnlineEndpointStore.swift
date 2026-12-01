@@ -10,12 +10,16 @@ public actor OnlineEndpointStore {
         static let jmImageDomain = "keda_endpoint_jm_image_domain_v1"
         static let wnacgBaseUrl = "keda_endpoint_wnacg_base_url_v1"
         static let wnacgApiBaseUrl = "keda_endpoint_wnacg_api_base_url_v1"
+        static let copyMangaApiBase = "keda_endpoint_copymanga_api_base_v1"
+        static let manhuaguiBaseUrl = "keda_endpoint_manhuagui_base_url_v1"
     }
 
     private var jmApiBase: String?
     private var jmImageDomain: String?
     private var wnacgBaseUrl: String?
     private var wnacgApiBaseUrl: String?
+    private var copyMangaApiBase: String?
+    private var manhuaguiBaseUrl: String?
     private var healthyImageDomains: [String: String] = [:]
 
     private init() {
@@ -24,12 +28,16 @@ public actor OnlineEndpointStore {
         self.jmImageDomain = Self.sanitizeHost(defaults.string(forKey: Keys.jmImageDomain))
         self.wnacgBaseUrl = Self.sanitizeBaseURL(defaults.string(forKey: Keys.wnacgBaseUrl))
         self.wnacgApiBaseUrl = Self.sanitizeBaseURL(defaults.string(forKey: Keys.wnacgApiBaseUrl))
+        self.copyMangaApiBase = Self.sanitizeBaseURL(defaults.string(forKey: Keys.copyMangaApiBase))
+        self.manhuaguiBaseUrl = Self.sanitizeBaseURL(defaults.string(forKey: Keys.manhuaguiBaseUrl))
     }
 
     public func currentJmApiBase() -> String? { jmApiBase }
     public func currentJmImageDomain() -> String? { jmImageDomain }
     public func currentWnacgBaseUrl() -> String? { wnacgBaseUrl }
     public func currentWnacgApiBaseUrl() -> String? { wnacgApiBaseUrl }
+    public func currentCopyMangaApiBase() -> String? { copyMangaApiBase }
+    public func currentManhuaguiBaseUrl() -> String? { manhuaguiBaseUrl }
 
     public func updateJmApiBase(_ baseURL: String?) {
         let sanitized = Self.sanitizeBaseURL(baseURL)
@@ -59,6 +67,20 @@ public actor OnlineEndpointStore {
         UserDefaults.standard.set(sanitized, forKey: Keys.wnacgApiBaseUrl)
     }
 
+    public func updateCopyMangaApiBase(_ baseURL: String?) {
+        let sanitized = Self.sanitizeBaseURL(baseURL)
+        guard copyMangaApiBase != sanitized else { return }
+        copyMangaApiBase = sanitized
+        UserDefaults.standard.set(sanitized, forKey: Keys.copyMangaApiBase)
+    }
+
+    public func updateManhuaguiBaseUrl(_ baseURL: String?) {
+        let sanitized = Self.sanitizeBaseURL(baseURL)
+        guard manhuaguiBaseUrl != sanitized else { return }
+        manhuaguiBaseUrl = sanitized
+        UserDefaults.standard.set(sanitized, forKey: Keys.manhuaguiBaseUrl)
+    }
+
     public func healthyImageDomain(for group: String) -> String? {
         healthyImageDomains[group]
     }
@@ -77,12 +99,16 @@ public actor OnlineEndpointStore {
         jmImageDomain = nil
         wnacgBaseUrl = nil
         wnacgApiBaseUrl = nil
+        copyMangaApiBase = nil
+        manhuaguiBaseUrl = nil
         healthyImageDomains.removeAll()
         let defaults = UserDefaults.standard
         defaults.removeObject(forKey: Keys.jmApiBase)
         defaults.removeObject(forKey: Keys.jmImageDomain)
         defaults.removeObject(forKey: Keys.wnacgBaseUrl)
         defaults.removeObject(forKey: Keys.wnacgApiBaseUrl)
+        defaults.removeObject(forKey: Keys.copyMangaApiBase)
+        defaults.removeObject(forKey: Keys.manhuaguiBaseUrl)
     }
 
     public static func sanitizeBaseURL(_ raw: String?) -> String? {

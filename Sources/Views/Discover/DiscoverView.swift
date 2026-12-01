@@ -95,7 +95,7 @@ public struct DiscoverView: View {
     /// 当前图源每页估算获取条数描述
     private var sourcePageSizeDescription: String {
         switch activeSource?.kind {
-        case .jm, .wnacg:
+        case .copyManga, .manhuagui, .jm, .wnacg:
             return "\(UniformPaginator.defaultPageSize) 部/页"
         default:
             return ""
@@ -388,18 +388,24 @@ public struct DiscoverView: View {
         .accessibilityLabel("搜索在线漫画")
     }
 
+    @ViewBuilder
     private var sourcePickerBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        let activeSources = store.enabledSources
+        if activeSources.count <= 4 {
+            // 四大及以下图源采用一屏等宽并排展示，无需横向滚动即可一眼全览切换
             HStack(spacing: 8) {
-                ForEach(store.enabledSources) { src in
+                ForEach(activeSources) { src in
                     let isSelected = src.id == activeSource?.id
                     Button {
                         store.selectedSourceID = src.id
                     } label: {
                         Text(src.name)
-                            .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 7)
+                            .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.82)
+                            .frame(maxWidth: .infinity)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 7.5)
                             .background(
                                 isSelected ? Color.accentColor : Color(.secondarySystemFill),
                                 in: Capsule()
@@ -411,6 +417,30 @@ public struct DiscoverView: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
+        } else {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(activeSources) { src in
+                        let isSelected = src.id == activeSource?.id
+                        Button {
+                            store.selectedSourceID = src.id
+                        } label: {
+                            Text(src.name)
+                                .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 7)
+                                .background(
+                                    isSelected ? Color.accentColor : Color(.secondarySystemFill),
+                                    in: Capsule()
+                                )
+                                .foregroundStyle(isSelected ? Color.white : Color.primary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+            }
         }
     }
 
@@ -893,7 +923,7 @@ public struct DiscoverView: View {
         switch source.kind {
         case .demo, .local:
             return false
-        case .jm, .wnacg:
+        case .copyManga, .manhuagui, .jm, .wnacg:
             return fetchedCount >= UniformPaginator.defaultPageSize
         case .genericJSON:
             return fetchedCount > 0

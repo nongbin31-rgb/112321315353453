@@ -84,7 +84,7 @@ public struct MangaSearchView: View {
 
     private var activeSourcePageSizeDescription: String {
         switch activeSingleSource?.kind {
-        case .jm, .wnacg:
+        case .copyManga, .manhuagui, .jm, .wnacg:
             return "\(UniformPaginator.defaultPageSize) 部/页"
         default:
             return ""
@@ -280,6 +280,10 @@ public struct MangaSearchView: View {
     private var searchPlaceholder: String {
         if let single = activeSingleSource {
             switch single.kind {
+            case .copyManga:
+                return "搜拷贝漫画标题、作者或题材关键词"
+            case .manhuagui:
+                return "搜漫画柜漫画名、作者或关键词"
             case .jm:
                 return "搜漫画名、作者、标签或 JM 编号"
             case .wnacg:
@@ -450,6 +454,9 @@ public struct MangaSearchView: View {
 
             VStack(alignment: .leading, spacing: 5) {
                 tipRow("支持按漫画标题、作者名或题材标签关键词搜索。")
+                if enabledSources.contains(where: { $0.kind == .copyManga || $0.kind == .manhuagui }) {
+                    tipRow("拷贝漫画与漫画柜支持按热度排序及简繁体关键词搜索。")
+                }
                 if enabledSources.contains(where: { $0.kind == .jm }) {
                     tipRow("禁漫天堂支持输入车牌号（如 JM422866 或纯数字编号）精准直达。")
                 }
@@ -1427,7 +1434,7 @@ public struct MangaSearchView: View {
         switch source.kind {
         case .demo, .local:
             return false
-        case .jm, .wnacg:
+        case .copyManga, .manhuagui, .jm, .wnacg:
             return fetchedCount >= UniformPaginator.defaultPageSize
         case .genericJSON:
             return fetchedCount > 0

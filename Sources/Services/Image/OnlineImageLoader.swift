@@ -655,11 +655,31 @@ public actor OnlineImageLoader {
             || lower.contains("wnacg.download")
     }
 
+    private nonisolated func isManhuaguiImageHost(_ host: String) -> Bool {
+        let lower = host.lowercased()
+        return lower.hasSuffix(".hamreus.com")
+            || lower == "hamreus.com"
+            || lower.contains("manhuagui.com")
+            || lower.contains("mhgui.com")
+    }
+
+    private nonisolated func isCopyMangaImageHost(_ host: String) -> Bool {
+        let lower = host.lowercased()
+        return lower.contains("mangafuna")
+            || lower.contains("copymanga")
+            || lower.contains("mangacopy")
+            || lower.contains("copy4000")
+            || lower.contains("copy20")
+    }
+
     private nonisolated func imageDomainGroup(for rawUrl: String) -> String? {
         let clean = normalizeImageURL(rawUrl)
         if let url = URL(string: clean) {
             if isJmImageURL(url, rawUrl: rawUrl) { return "jm" }
-            if let host = url.host, isWnacgHost(host) { return "wnacg" }
+            if let host = url.host {
+                if isWnacgHost(host) { return "wnacg" }
+                if host.lowercased().hasSuffix(".hamreus.com") { return "hamreus" }
+            }
         } else if rawUrl.contains("#jm=") {
             return "jm"
         }
@@ -676,8 +696,14 @@ public actor OnlineImageLoader {
             let frag = rawUrl.components(separatedBy: "#").dropFirst().first.map { "#\($0)" } ?? ""
             return "jm:\(url.path)\(querySuffix)\(frag)"
         }
-        if let host = url.host, isWnacgImageMirrorHost(host) {
-            return "wnacg:\(url.path)\(querySuffix)"
+        if let host = url.host {
+            if isWnacgImageMirrorHost(host) {
+                return "wnacg:\(url.path)\(querySuffix)"
+            }
+            if host.lowercased().hasSuffix(".hamreus.com") {
+                // 剥离漫画柜动态时间戳签名 ?e=...&m=... 与 CDN 节点前缀，确保阅读/离线/超分缓存持久命中
+                return "hamreus:\(url.path)"
+            }
         }
         return clean
     }
@@ -733,6 +759,11 @@ public actor OnlineImageLoader {
                 for i in 1...4 { addHost("t\(i).wnacg.download") }
             }
         }
+        if origHost.lowercased().hasSuffix(".hamreus.com") {
+            for mirror in ManhuaguiChapterData.candidateImageHosts {
+                addHost(mirror)
+            }
+        }
 
         var pathVariants = [components.path]
         if isJmCover {
@@ -759,8 +790,15 @@ public actor OnlineImageLoader {
 
     private nonisolated func buildHeaders(for url: URL, extraHeaders: [String: String]) -> [String: String] {
         var merged: [String: String] = ["User-Agent": JmCrypto.defaultUserAgent]
-        if let host = url.host, isWnacgHost(host) {
-            merged["Referer"] = "https://www.wnacg.com/"
+        if let host = url.host {
+            if isWnacgHost(host) {
+                merged["Referer"] = "https://www.wnacg.com/"
+            } else if isManhuaguiImageHost(host) {
+                merged["User-Agent"] = ManhuaguiClient.defaultUserAgent
+                merged["Referer"] = "https://www.manhuagui.com/"
+            } else if isCopyMangaImageHost(host) {
+                merged["Referer"] = CopyMangaClient.defaultWebReferer
+            }
         }
         for (k, v) in extraHeaders where !v.isEmpty {
             merged[k] = v

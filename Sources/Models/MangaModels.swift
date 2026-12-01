@@ -8,31 +8,42 @@ import SwiftUI
 
 /// 在线漫画图源类型
 public enum MangaSourceKind: String, Codable, CaseIterable, Identifiable, Sendable {
-    case demo = "demo"
-    case genericJSON = "generic_json"
+    case copyManga = "copymanga"
+    case manhuagui = "manhuagui"
     case jm = "jm"
     case wnacg = "wnacg"
+    case demo = "demo"
+    case genericJSON = "generic_json"
     case local = "local"
 
     public var id: String { rawValue }
 
     public var displayName: String {
         switch self {
-        case .demo:
-            return "内置在线演示源"
-        case .genericJSON:
-            return "自定义 JSON 接口源"
+        case .copyManga:
+            return "拷贝漫画 (CopyManga)"
+        case .manhuagui:
+            return "漫画柜 (Manhuagui)"
         case .jm:
             return "禁漫天堂 (JMComic)"
         case .wnacg:
             return "绅士漫画 (WNACG)"
+        case .demo:
+            return "内置在线演示源"
+        case .genericJSON:
+            return "自定义 JSON 接口源"
         case .local:
             return "本地漫画库"
         }
     }
 
     public var isBuiltin: Bool {
-        self == .demo || self == .jm || self == .wnacg || self == .local
+        switch self {
+        case .copyManga, .manhuagui, .jm, .wnacg, .demo, .local:
+            return true
+        case .genericJSON:
+            return false
+        }
     }
 }
 

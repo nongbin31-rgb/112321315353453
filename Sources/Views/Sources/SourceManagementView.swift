@@ -54,6 +54,9 @@ public struct SourceManagementView: View {
                             }
                         }
                     }
+                    .onMove { fromOffsets, toOffset in
+                        store.sources.move(fromOffsets: fromOffsets, toOffset: toOffset)
+                    }
                 }
 
                 Section {
@@ -72,18 +75,21 @@ public struct SourceManagementView: View {
                         Label("查看自定义 JSON 在线源接口规范", systemImage: "doc.text")
                     }
                 } footer: {
-                    Text("内置已集成 禁漫天堂 (JMComic) 与 绅士漫画 (WNACG) 双源并发竞速与自动节点自愈，所有在线源均通过标准 MangaSourceProtocol 接入。")
+                    Text("内置已集成 拷贝漫画、漫画柜、禁漫天堂 (JMComic) 与 绅士漫画 (WNACG) 四源并发竞速与自动节点自愈，可在右上角点击编辑自由调整发现页标签顺序。")
                 }
             }
             .navigationTitle("在线源")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showingAddSheet = true
-                    } label: {
-                        Image(systemName: "plus")
+                    HStack(spacing: 12) {
+                        EditButton()
+                        Button {
+                            showingAddSheet = true
+                        } label: {
+                            Image(systemName: "plus")
+                        }
+                        .accessibilityLabel("新增在线源")
                     }
-                    .accessibilityLabel("新增在线源")
                 }
             }
             .sheet(isPresented: $showingAddSheet) {
@@ -97,7 +103,7 @@ public struct SourceManagementView: View {
             .alert("节点缓存已重置", isPresented: $showingResetAlert) {
                 Button("好的", role: .cancel) {}
             } message: {
-                Text("下次请求将重新竞速测通最优的 JM 与 WNACG 镜像节点。")
+                Text("下次请求将重新竞速测通最优的拷贝漫画、漫画柜、JM 与 WNACG 镜像节点。")
             }
     }
 }

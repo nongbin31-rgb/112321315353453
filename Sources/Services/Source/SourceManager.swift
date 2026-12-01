@@ -217,10 +217,26 @@ public final class AppStore: ObservableObject {
         static let enableUpscalerPreload = "keda_online_enable_upscaler_preload_v1"
         static let preloadNextChapter = "keda_online_preload_next_chapter_v1"
         static let appColorScheme = "keda_online_app_color_scheme_v1"
+        static let builtinSourcesOrderV2 = "keda_builtin_sources_order_v2"
     }
 
     public init() {
+        // 默认内置书源：严格按「拷贝漫画 -> 漫画柜 -> 禁漫天堂 -> 绅士漫画」排布并默认启用
         let builtinSources: [MangaSourceConfig] = [
+            MangaSourceConfig(
+                id: "builtin-copymanga-source",
+                name: "拷贝漫画",
+                kind: .copyManga,
+                baseURL: CopyMangaClient.defaultApiBaseURL,
+                isEnabled: true
+            ),
+            MangaSourceConfig(
+                id: "builtin-manhuagui-source",
+                name: "漫画柜",
+                kind: .manhuagui,
+                baseURL: ManhuaguiClient.defaultBaseURL,
+                isEnabled: true
+            ),
             MangaSourceConfig(
                 id: "builtin-jm-source",
                 name: "禁漫天堂",
@@ -240,11 +256,13 @@ public final class AppStore: ObservableObject {
                 name: "超分演示源",
                 kind: .demo,
                 baseURL: "https://demo.local",
-                isEnabled: true
+                isEnabled: false
             ),
         ]
 
         let savedSources: [MangaSourceConfig]? = load(key: Keys.sources)
+        let hasMigratedV2 = UserDefaults.standard.bool(forKey: Keys.builtinSourcesOrderV2)
+
         if var existing = savedSources, !existing.isEmpty {
             for i in existing.indices {
                 if existing[i].id == "builtin-jm-source" && (existing[i].name == "漫画源 J" || existing[i].name.isEmpty) {
@@ -253,12 +271,45 @@ public final class AppStore: ObservableObject {
                     existing[i].name = "绅士漫画"
                 }
             }
-            for builtin in builtinSources.reversed() where !existing.contains(where: { $0.id == builtin.id }) {
-                existing.insert(builtin, at: 0)
+
+            if !hasMigratedV2 {
+                // 首次升级至四大主力源版本：按「拷贝 -> 漫画柜 -> JM -> 绅士」重排并默认开启四大主力源，保留用户自定义源
+                let primaryOrderIDs = [
+                    "builtin-copymanga-source",
+                    "builtin-manhuagui-source",
+                    "builtin-jm-source",
+                    "builtin-wnacg-source",
+                ]
+                var reordered: [MangaSourceConfig] = []
+                for bid in primaryOrderIDs {
+                    if var found = existing.first(where: { $0.id == bid }) {
+                        found.isEnabled = true
+                        reordered.append(found)
+                    } else if let template = builtinSources.first(where: { $0.id == bid }) {
+                        reordered.append(template)
+                    }
+                }
+                for item in existing where !primaryOrderIDs.contains(item.id) && item.id != "builtin-demo-source" {
+                    reordered.append(item)
+                }
+                if var demo = existing.first(where: { $0.id == "builtin-demo-source" }) {
+                    demo.isEnabled = false
+                    reordered.append(demo)
+                } else if let demoTemplate = builtinSources.first(where: { $0.id == "builtin-demo-source" }) {
+                    reordered.append(demoTemplate)
+                }
+                self.sources = reordered
+                save(reordered, key: Keys.sources)
+                UserDefaults.standard.set(true, forKey: Keys.builtinSourcesOrderV2)
+            } else {
+                for builtin in builtinSources.reversed() where !existing.contains(where: { $0.id == builtin.id }) {
+                    existing.insert(builtin, at: 0)
+                }
+                self.sources = existing
             }
-            self.sources = existing
         } else {
             self.sources = builtinSources
+            UserDefaults.standard.set(true, forKey: Keys.builtinSourcesOrderV2)
         }
         self.selectedSourceID = self.sources.first(where: { $0.isEnabled })?.id ?? self.sources.first?.id ?? ""
         self.bookshelf = load(key: Keys.bookshelf) ?? []
@@ -348,6 +399,10 @@ public final class AppStore: ObservableObject {
         }
         guard let config = sources.first(where: { $0.id == sourceID }) else { return nil }
         switch config.kind {
+        case .copyManga:
+            return CopyMangaSource(config: config)
+        case .manhuagui:
+            return ManhuaguiMangaSource(config: config)
         case .demo:
             return BuiltinDemoSource(config: config)
         case .genericJSON:
