@@ -40,6 +40,15 @@ public struct BookshelfView: View {
     @State private var isCheckingUpdates = false
     @State private var backgroundSyncTask: Task<Void, Never>?
 
+    // 向下浏览自动收起顶栏控制器
+    @StateObject private var headerController = CollapsibleHeaderController()
+    @State private var headerHeight: CGFloat = 114
+    @FocusState private var isSearchFocused: Bool
+
+    private var shouldLockHeaderExpanded: Bool {
+        isEditing || isSearching || isSearchFocused || displayedBooks.isEmpty
+    }
+
     private var searchedBooks: [Manga] {
         let kw = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !kw.isEmpty else { return store.bookshelf }
@@ -182,26 +191,25 @@ public struct BookshelfView: View {
     public var body: some View {
         CompatNavigationContainer {
             ZStack(alignment: .bottom) {
-                VStack(spacing: 0) {
-                    bookshelfHeaderBar
-
-                    if !store.bookshelf.isEmpty {
-                        bookshelfSearchBar
-
-                        if !store.bookshelfGroups.isEmpty {
-                            bookshelfGroupBar
-                        }
-                    }
-
+                ZStack(alignment: .top) {
                     Group {
                         if store.bookshelf.isEmpty {
                             emptyStateView
+                                .padding(.top, headerHeight)
                         } else if sortedBooks.isEmpty {
                             emptySearchResultView
+                                .padding(.top, headerHeight)
                         } else if groupFilteredBooks.isEmpty {
                             emptyGroupResultView
+                                .padding(.top, headerHeight)
                         } else {
                             ScrollView(showsIndicators: store.bookshelfLayoutStyle != .readingTimeline) {
+                                Color.clear
+                                    .frame(height: headerHeight + 4)
+                                    .background(
+                                        ScrollViewAncestorProbe(controller: headerController)
+                                    )
+
                                 BookshelfLayoutCollectionView(
                                     style: store.bookshelfLayoutStyle,
                                     allBooks: isFilteringGroup ? groupFilteredBooks : store.bookshelf,
@@ -224,15 +232,31 @@ public struct BookshelfView: View {
                             .compatScrollDismissesKeyboard()
                         }
                     }
-                    .overlay(alignment: .top) {
-                        if let hudMessage {
-                            bookshelfHudBanner(message: hudMessage, showsUndo: hudShowsUndo)
-                                .padding(.top, 10)
-                                .transition(.move(edge: .top).combined(with: .opacity))
+
+                    CollapsibleTopBarOverlay(
+                        controller: headerController,
+                        measuredHeight: $headerHeight
+                    ) {
+                        VStack(spacing: 0) {
+                            bookshelfHeaderBar
+
+                            if !store.bookshelf.isEmpty {
+                                bookshelfSearchBar
+
+                                if !store.bookshelfGroups.isEmpty {
+                                    bookshelfGroupBar
+                                }
+                            }
                         }
                     }
-                    .animation(.spring(response: 0.32, dampingFraction: 0.84), value: hudMessage)
+
+                    if let hudMessage {
+                        bookshelfHudBanner(message: hudMessage, showsUndo: hudShowsUndo)
+                            .padding(.top, headerController.isCollapsed ? 10 : headerHeight + 6)
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    }
                 }
+                .animation(.spring(response: 0.32, dampingFraction: 0.84), value: hudMessage)
 
                 // 底部悬浮毛玻璃批量操作条（保留系统 TabBar 零兼容坑）
                 if isEditing && !store.bookshelf.isEmpty {
@@ -241,6 +265,9 @@ public struct BookshelfView: View {
                 }
             }
             .animation(.spring(response: 0.32, dampingFraction: 0.86), value: isEditing)
+            .onChange(of: shouldLockHeaderExpanded) { locked in
+                headerController.forceExpanded = locked
+            }
             .background(ArchivePageBackground())
             .navigationTitle("书架")
             .navigationBarTitleDisplayMode(.inline)
@@ -335,6 +362,7 @@ public struct BookshelfView: View {
                     }
             }
             .onAppear {
+                headerController.forceExpanded = shouldLockHeaderExpanded
                 scheduleSilentChapterSyncIfNeeded()
             }
             .onDisappear {
@@ -574,6 +602,7 @@ public struct BookshelfView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
+                .focused($isSearchFocused)
 
             if !searchText.isEmpty {
                 Button {

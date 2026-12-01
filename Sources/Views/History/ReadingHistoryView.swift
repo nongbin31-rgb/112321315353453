@@ -91,6 +91,17 @@ public struct ReadingHistoryView: View {
     @State private var hudMessage: String?
     @State private var hudDismissTask: Task<Void, Never>?
 
+    // 向下浏览自动收起顶栏控制器
+    @StateObject private var headerController = CollapsibleHeaderController()
+    @State private var headerHeight: CGFloat = 150
+    @FocusState private var isSearchFocused: Bool
+
+    private var shouldLockHeaderExpanded: Bool {
+        !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || isSearchFocused
+            || groupedSections.isEmpty
+    }
+
     public init(selectedTab: Binding<AppTab>) {
         self._selectedTab = selectedTab
     }
@@ -149,35 +160,49 @@ public struct ReadingHistoryView: View {
 
     public var body: some View {
         CompatNavigationContainer {
-            VStack(spacing: 0) {
-                historyHeaderBar
-
-                if store.pauseReadingHistory {
-                    incognitoBanner
-                }
-
-                if !store.readingHistory.isEmpty {
-                    historySearchBar
-                    historyFilterBar
-                }
-
+            ZStack(alignment: .top) {
                 Group {
                     if store.readingHistory.isEmpty {
                         emptyHistoryView
+                            .padding(.top, headerHeight)
                     } else if groupedSections.isEmpty {
                         emptyFilteredView
+                            .padding(.top, headerHeight)
                     } else {
                         historyListView
                     }
                 }
-                .overlay(alignment: .top) {
-                    if let hudMessage {
-                        historyHudBanner(message: hudMessage)
-                            .padding(.top, 10)
-                            .transition(.move(edge: .top).combined(with: .opacity))
+
+                CollapsibleTopBarOverlay(
+                    controller: headerController,
+                    measuredHeight: $headerHeight
+                ) {
+                    VStack(spacing: 0) {
+                        historyHeaderBar
+
+                        if store.pauseReadingHistory {
+                            incognitoBanner
+                        }
+
+                        if !store.readingHistory.isEmpty {
+                            historySearchBar
+                            historyFilterBar
+                        }
                     }
                 }
-                .animation(.spring(response: 0.30, dampingFraction: 0.85), value: hudMessage)
+
+                if let hudMessage {
+                    historyHudBanner(message: hudMessage)
+                        .padding(.top, headerController.isCollapsed ? 10 : headerHeight + 6)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+            .animation(.spring(response: 0.30, dampingFraction: 0.85), value: hudMessage)
+            .onAppear {
+                headerController.forceExpanded = shouldLockHeaderExpanded
+            }
+            .onChange(of: shouldLockHeaderExpanded) { locked in
+                headerController.forceExpanded = locked
             }
             .background(ArchivePageBackground())
             .navigationTitle("足迹")
@@ -317,6 +342,7 @@ public struct ReadingHistoryView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
+                .focused($isSearchFocused)
 
             if !searchText.isEmpty {
                 Button {
@@ -376,6 +402,15 @@ public struct ReadingHistoryView: View {
 
     private var historyListView: some View {
         List {
+            Color.clear
+                .frame(height: max(0, headerHeight - 6))
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+                .compatListRowSeparatorHidden()
+                .background(
+                    ScrollViewAncestorProbe(controller: headerController)
+                )
+
             ForEach(groupedSections) { section in
                 Section {
                     ForEach(section.items) { item in
@@ -435,6 +470,9 @@ public struct ReadingHistoryView: View {
         .listStyle(.plain)
         .compatScrollContentBackgroundHidden()
         .compatScrollDismissesKeyboard()
+        .background(
+            ScrollViewAncestorProbe(controller: headerController, searchSiblings: true)
+        )
     }
 
     @ViewBuilder

@@ -30,6 +30,10 @@ public struct DiscoverView: View {
     @State private var showNoticeBanner = false
     @State private var noticeDismissTask: Task<Void, Never>?
 
+    // 向下浏览自动收起顶栏控制器
+    @StateObject private var headerController = CollapsibleHeaderController()
+    @State private var headerHeight: CGFloat = 192
+
     private var activeSource: MangaSourceConfig? {
         store.enabledSources.first(where: { $0.id == store.selectedSourceID })
             ?? store.enabledSources.first
@@ -124,26 +128,11 @@ public struct DiscoverView: View {
     public var body: some View {
         CompatNavigationContainer {
             ScrollViewReader { scrollProxy in
-                VStack(spacing: 0) {
-                    discoverHeaderBar(scrollProxy: scrollProxy)
-
-                    discoverSearchEntryBar
-
-                    if store.enabledSources.count > 1 {
-                        sourcePickerBar
-                    }
-
-                    if !activeCategories.isEmpty {
-                        categoryPickerBar(scrollProxy: scrollProxy)
-                    }
-
-                    if showNoticeBanner, let noticeMessage {
-                        noticeBannerView(noticeMessage)
-                    }
-
+                ZStack(alignment: .top) {
                     Group {
                         if isLoading && mangas.isEmpty {
                             ProgressView("正在拉取第 \(currentPage) 页...")
+                                .padding(.top, headerHeight)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                         } else if let errorMessage, mangas.isEmpty {
                             VStack(spacing: 12) {
@@ -162,6 +151,7 @@ public struct DiscoverView: View {
                                 }
                                 .buttonStyle(.borderedProminent)
                             }
+                            .padding(.top, headerHeight)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                         } else if mangas.isEmpty {
                             VStack(spacing: 14) {
@@ -181,6 +171,7 @@ public struct DiscoverView: View {
                                     .buttonStyle(.borderedProminent)
                                 }
                             }
+                            .padding(.top, headerHeight)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                         } else {
                             ScrollView {
@@ -188,6 +179,13 @@ public struct DiscoverView: View {
                                 Color.clear
                                     .frame(height: 0)
                                     .id("discover_top_anchor")
+
+                                // 为悬浮可收起顶栏预留等高顶部占位，并植入纵向 UIScrollView 探针
+                                Color.clear
+                                    .frame(height: headerHeight)
+                                    .background(
+                                        ScrollViewAncestorProbe(controller: headerController)
+                                    )
 
                                 DiscoverLayoutCollectionView(
                                     style: store.discoverLayoutStyle,
@@ -212,13 +210,40 @@ public struct DiscoverView: View {
                             }
                         }
                     }
+
+                    CollapsibleTopBarOverlay(
+                        controller: headerController,
+                        measuredHeight: $headerHeight
+                    ) {
+                        VStack(spacing: 0) {
+                            discoverHeaderBar(scrollProxy: scrollProxy)
+
+                            discoverSearchEntryBar
+
+                            if store.enabledSources.count > 1 {
+                                sourcePickerBar
+                            }
+
+                            if !activeCategories.isEmpty {
+                                categoryPickerBar(scrollProxy: scrollProxy)
+                            }
+
+                            if showNoticeBanner, let noticeMessage {
+                                noticeBannerView(noticeMessage)
+                            }
+                        }
+                    }
                 }
                 .navigationTitle(activeSource?.name ?? "发现")
                 .navigationBarTitleDisplayMode(.inline)
                 .compatNavigationBarHidden(true)
                 .background(ArchivePageBackground())
+                .onChange(of: mangas.isEmpty) { empty in
+                    headerController.forceExpanded = empty
+                }
                 .onChange(of: store.selectedSourceID) { _ in
                     selectedCategoryID = activeCategories.first?.id ?? ""
+                    headerController.resetForContentReload()
                     scheduleReload(scrollProxy: scrollProxy)
                 }
                 .task {
@@ -587,6 +612,7 @@ public struct DiscoverView: View {
 
                 // 回到顶部快捷操作
                 Button {
+                    headerController.expandImmediately()
                     withAnimation(.easeInOut(duration: 0.25)) {
                         scrollProxy.scrollTo("discover_top_anchor", anchor: .top)
                     }
@@ -796,6 +822,7 @@ public struct DiscoverView: View {
             let hasMore = resolveHasMore(result: result, targetPage: 1, source: source)
             canLoadMore = hasMore
             totalPages = result.totalPages ?? (!hasMore && !result.items.isEmpty ? 1 : nil)
+            headerController.expandImmediately()
             withAnimation(.easeInOut(duration: 0.25)) {
                 scrollProxy?.scrollTo("discover_top_anchor", anchor: .top)
             }
@@ -851,6 +878,7 @@ public struct DiscoverView: View {
                 totalPages = targetPage
             }
 
+            headerController.expandImmediately()
             withAnimation(.easeInOut(duration: 0.25)) {
                 scrollProxy?.scrollTo("discover_top_anchor", anchor: .top)
             }
