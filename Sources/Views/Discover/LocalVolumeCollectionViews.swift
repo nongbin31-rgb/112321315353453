@@ -17,12 +17,12 @@ public enum LocalVolumeReadStatus: Equatable {
         }
     }
 
-    var dotColor: Color {
+    func dotColor(for theme: AppVisualTheme) -> Color {
         switch self {
         case .inCabinet:
             return Color(red: 0.16, green: 0.68, blue: 0.54)
         case .reading:
-            return .accentColor
+            return AppTheme.palette(for: theme).accent
         case .completed:
             return .green
         }
@@ -59,6 +59,8 @@ public enum LocalCollectionRenameTarget: Identifiable {
 
 /// 本地漫画单行本分册画廊展台（3 列封面卡片网格）
 public struct LocalVolumeGallerySection: View {
+    @Environment(\.appVisualTheme) private var visualTheme
+
     public let record: LocalMangaRecord
     public let savedProgress: ReadingProgress?
     public let isDescending: Bool
@@ -124,12 +126,28 @@ public struct LocalVolumeGallerySection: View {
 
     public var body: some View {
         let volumes = record.resolvedVolumes
+        let palette = AppTheme.palette(for: visualTheme)
 
         VStack(alignment: .leading, spacing: 10) {
+            if palette.isArchive {
+                HStack(spacing: 8) {
+                    ArchiveCodeLabel("02 / VOLUME CABINET")
+                    Rectangle()
+                        .fill(palette.hairline)
+                        .frame(height: 0.7)
+                    Rectangle()
+                        .fill(palette.ink)
+                        .frame(width: 3, height: 3)
+                }
+                .padding(.horizontal, 16)
+                .accessibilityHidden(true)
+            }
+
             // 顶部标题栏：x册 + 交互提示 / 排序切换
             HStack(spacing: 8) {
                 Text("\(volumes.count)册")
                     .font(.headline)
+                    .foregroundStyle(palette.ink)
 
                 if volumes.count > 1 && completedCount > 0 {
                     Text("已读 \(completedCount)/\(volumes.count)")
@@ -163,15 +181,10 @@ public struct LocalVolumeGallerySection: View {
                                 Text(isDescending ? "倒序" : "正序")
                                     .font(.caption.weight(.semibold))
                             }
-                            .foregroundStyle(isDescending ? Color.accentColor : Color.secondary)
+                            .foregroundStyle(isDescending ? palette.accent : palette.muted)
                             .padding(.horizontal, 9)
                             .padding(.vertical, 4.5)
-                            .background(
-                                isDescending
-                                    ? Color.accentColor.opacity(0.12)
-                                    : Color(uiColor: .secondarySystemFill),
-                                in: Capsule()
-                            )
+                            .themeChipBackground(isSelected: isDescending, subtleSelection: true)
                         }
                         .buttonStyle(.plain)
                     }
@@ -182,7 +195,7 @@ public struct LocalVolumeGallerySection: View {
             // 状态小圆点图例条（复刻单行本画廊展台风格）
             HStack(spacing: 12) {
                 legendItem(color: Color(red: 0.16, green: 0.68, blue: 0.54), title: "已入柜")
-                legendItem(color: .accentColor, title: "阅读中")
+                legendItem(color: palette.accent, title: "阅读中")
                 legendItem(color: .green, title: "已读完")
 
                 Spacer()
@@ -319,13 +332,28 @@ public struct LocalVolumeGallerySection: View {
 /// 单张本地单行本分册卡片（上半部封面 + 左上角状态胶囊 + 下半部卷名与副标）
 private struct LocalVolumeGalleryCard: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appVisualTheme) private var visualTheme
 
     let volume: LocalVolumeRecord
     let shortLabel: String
     let status: LocalVolumeReadStatus
     let onTap: () -> Void
 
+    private var palette: AppThemePalette {
+        AppTheme.palette(for: visualTheme)
+    }
+
     private var borderColor: Color {
+        if palette.isArchive {
+            switch status {
+            case .reading:
+                return palette.ink.opacity(0.68)
+            case .completed:
+                return Color.green.opacity(colorScheme == .dark ? 0.45 : 0.38)
+            case .inCabinet:
+                return palette.hairline
+            }
+        }
         switch status {
         case .reading:
             return Color.accentColor.opacity(colorScheme == .dark ? 0.72 : 0.62)
@@ -339,11 +367,12 @@ private struct LocalVolumeGalleryCard: View {
     }
 
     private var borderWidth: CGFloat {
-        if case .reading = status { return 1.5 }
-        return 1.0
+        if case .reading = status { return palette.isArchive ? 1.3 : 1.5 }
+        return palette.isArchive ? 0.8 : 1.0
     }
 
     var body: some View {
+        let cardRadius = palette.resolvedPanelRadius(defaultRadius: 12)
         Button(action: onTap) {
             VStack(alignment: .leading, spacing: 0) {
                 // 上半部：标准单行本封面比例 + 左上角状态胶囊
@@ -366,13 +395,13 @@ private struct LocalVolumeGalleryCard: View {
                 VStack(alignment: .leading, spacing: 2.5) {
                     Text(shortLabel)
                         .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(palette.ink)
                         .lineLimit(1)
                         .minimumScaleFactor(0.82)
 
                     Text(status.subtitleText(for: volume))
                         .font(.system(size: 10.5, weight: isReading ? .medium : .regular).monospacedDigit())
-                        .foregroundStyle(isReading ? Color.accentColor : Color.secondary)
+                        .foregroundStyle(isReading ? palette.accent : palette.muted)
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
                 }
@@ -380,17 +409,19 @@ private struct LocalVolumeGalleryCard: View {
                 .padding(.top, 7)
                 .padding(.bottom, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(uiColor: .secondarySystemGroupedBackground))
+                .background(palette.surface)
             }
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: cardRadius, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: cardRadius, style: .continuous)
                     .stroke(borderColor, lineWidth: borderWidth)
             )
             .shadow(
-                color: colorScheme == .dark
-                    ? Color.black.opacity(0.30)
-                    : Color.black.opacity(0.045),
+                color: palette.isArchive
+                    ? Color.clear
+                    : (colorScheme == .dark
+                        ? Color.black.opacity(0.30)
+                        : Color.black.opacity(0.045)),
                 radius: 4,
                 x: 0,
                 y: 2
@@ -407,7 +438,7 @@ private struct LocalVolumeGalleryCard: View {
     private var statusBadge: some View {
         HStack(spacing: 4) {
             Circle()
-                .fill(status.dotColor)
+                .fill(status.dotColor(for: visualTheme))
                 .frame(width: 5.5, height: 5.5)
             Text(status.badgeTitle)
                 .font(.system(size: 9.5, weight: .semibold))

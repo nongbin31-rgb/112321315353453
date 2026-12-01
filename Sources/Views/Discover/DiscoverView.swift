@@ -6,6 +6,11 @@ import UIKit
 /// 在线图源发现页（支持常驻全源/单源搜索入口、分类筛选与双模式分页：经典单页翻阅 + 瀑布流滚动追加）
 public struct DiscoverView: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.appVisualTheme) private var visualTheme
+
+    private var themePalette: AppThemePalette {
+        AppTheme.palette(for: visualTheme)
+    }
 
     @State private var mangas: [Manga] = []
     @State private var selectedCategoryID = ""
@@ -211,6 +216,7 @@ public struct DiscoverView: View {
                 .navigationTitle(activeSource?.name ?? "发现")
                 .navigationBarTitleDisplayMode(.inline)
                 .compatNavigationBarHidden(true)
+                .background(ArchivePageBackground())
                 .onChange(of: store.selectedSourceID) { _ in
                     selectedCategoryID = activeCategories.first?.id ?? ""
                     scheduleReload(scrollProxy: scrollProxy)
@@ -239,12 +245,12 @@ public struct DiscoverView: View {
     // MARK: - Subviews
 
     private func discoverHeaderBar(scrollProxy: ScrollViewProxy) -> some View {
-        HStack(alignment: .center, spacing: 12) {
-            Text(activeSource?.name ?? "发现")
-                .font(.largeTitle.bold())
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.65)
+        let palette = themePalette
+        return HStack(alignment: .center, spacing: 12) {
+            ArchiveMastheadTitle(
+                title: activeSource?.name ?? "发现",
+                code: "02 / DISCOVERY FEED"
+            )
 
             Spacer(minLength: 8)
 
@@ -253,7 +259,7 @@ public struct DiscoverView: View {
                 NavigationLink(destination: searchDestinationView) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(palette.accent)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 6)
                         .contentShape(Rectangle())
@@ -273,10 +279,10 @@ public struct DiscoverView: View {
                             .font(.caption.weight(.bold))
                             .monospacedDigit()
                     }
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(palette.ink)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 5)
-                    .background(Color(.secondarySystemFill), in: Capsule())
+                    .themeChipBackground(isSelected: false)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("当前第 \(currentPage) 页，点击跳页")
@@ -335,9 +341,16 @@ public struct DiscoverView: View {
                 } label: {
                     Image(systemName: store.discoverLayoutStyle.iconName)
                         .font(.system(size: 16.5, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(palette.accent)
                         .frame(width: 30, height: 30)
-                        .background(Color.accentColor.opacity(0.12), in: Circle())
+                        .background(
+                            Circle()
+                                .fill(palette.isArchive ? palette.surface : palette.accentSoft)
+                        )
+                        .overlay(
+                            Circle()
+                                .strokeBorder(palette.isArchive ? palette.hairline : Color.clear, lineWidth: 0.7)
+                        )
                         .contentShape(Circle())
                 }
                 .accessibilityLabel("视图排布与分页模式，当前为\(store.discoverLayoutStyle.displayName)")
@@ -352,18 +365,19 @@ public struct DiscoverView: View {
     }
 
     private var discoverSearchEntryBar: some View {
-        NavigationLink(destination: searchDestinationView) {
+        let palette = themePalette
+        return NavigationLink(destination: searchDestinationView) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.muted)
 
                 Text(
                     activeSource.map { "在「\($0.name)」或全部源搜索漫画..." }
                         ?? "搜索漫画名、作者、标签或编号..."
                 )
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.muted)
                 .lineLimit(1)
 
                 Spacer()
@@ -373,13 +387,16 @@ public struct DiscoverView: View {
                         .font(.caption2.weight(.semibold))
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
-                        .background(Color.accentColor.opacity(0.14), in: Capsule())
-                        .foregroundStyle(Color.accentColor)
+                        .background(
+                            RoundedRectangle(cornerRadius: palette.chipRadius, style: .continuous)
+                                .fill(palette.accentSoft)
+                        )
+                        .foregroundStyle(palette.accent)
                 }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
-            .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .themeSearchBarContainer()
             .padding(.horizontal, 16)
             .padding(.top, 6)
             .padding(.bottom, 4)
@@ -391,6 +408,7 @@ public struct DiscoverView: View {
     @ViewBuilder
     private var sourcePickerBar: some View {
         let activeSources = store.enabledSources
+        let palette = themePalette
         if activeSources.count <= 4 {
             // 四大及以下图源采用一屏等宽并排展示，无需横向滚动即可一眼全览切换
             HStack(spacing: 8) {
@@ -406,11 +424,8 @@ public struct DiscoverView: View {
                             .frame(maxWidth: .infinity)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 7.5)
-                            .background(
-                                isSelected ? Color.accentColor : Color(.secondarySystemFill),
-                                in: Capsule()
-                            )
-                            .foregroundStyle(isSelected ? Color.white : Color.primary)
+                            .foregroundStyle(isSelected ? palette.onAccent : palette.ink)
+                            .themeChipBackground(isSelected: isSelected)
                     }
                     .buttonStyle(.plain)
                 }
@@ -429,11 +444,8 @@ public struct DiscoverView: View {
                                 .font(.subheadline.weight(isSelected ? .semibold : .regular))
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 7)
-                                .background(
-                                    isSelected ? Color.accentColor : Color(.secondarySystemFill),
-                                    in: Capsule()
-                                )
-                                .foregroundStyle(isSelected ? Color.white : Color.primary)
+                                .foregroundStyle(isSelected ? palette.onAccent : palette.ink)
+                                .themeChipBackground(isSelected: isSelected)
                         }
                         .buttonStyle(.plain)
                     }
@@ -445,7 +457,8 @@ public struct DiscoverView: View {
     }
 
     private func categoryPickerBar(scrollProxy: ScrollViewProxy) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        let palette = themePalette
+        return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(activeCategories) { cat in
                     let current = selectedCategoryID.isEmpty ? (activeCategories.first?.id ?? "") : selectedCategoryID
@@ -458,11 +471,8 @@ public struct DiscoverView: View {
                             .font(.caption.weight(isSelected ? .semibold : .regular))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 5)
-                            .background(
-                                isSelected ? Color.accentColor.opacity(0.18) : Color(.tertiarySystemFill),
-                                in: Capsule()
-                            )
-                            .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                            .foregroundStyle(isSelected ? palette.accent : palette.muted)
+                            .themeChipBackground(isSelected: isSelected, subtleSelection: true)
                     }
                     .buttonStyle(.plain)
                 }
@@ -491,6 +501,7 @@ public struct DiscoverView: View {
 
     @ViewBuilder
     private func paginationBar(scrollProxy: ScrollViewProxy) -> some View {
+        let palette = themePalette
         VStack(spacing: 12) {
             if isLoadingMore {
                 ProgressView("正在载入下一页...")
@@ -510,11 +521,9 @@ public struct DiscoverView: View {
                     .font(.subheadline.weight(.semibold))
                     .padding(.horizontal, 16)
                     .padding(.vertical, 9)
-                    .background(
-                        currentPage > 1 ? Color(.secondarySystemFill) : Color(.tertiarySystemFill).opacity(0.4),
-                        in: Capsule()
-                    )
-                    .foregroundStyle(currentPage > 1 ? Color.primary : Color.secondary.opacity(0.4))
+                    .foregroundStyle(currentPage > 1 ? palette.ink : palette.muted.opacity(0.45))
+                    .themeChipBackground(isSelected: false)
+                    .opacity(currentPage > 1 ? 1.0 : 0.55)
                 }
                 .buttonStyle(.plain)
                 .disabled(currentPage <= 1 || isLoading || isLoadingMore)
@@ -532,12 +541,8 @@ public struct DiscoverView: View {
                     }
                     .padding(.horizontal, 18)
                     .padding(.vertical, 9)
-                    .background(Color.accentColor.opacity(0.12), in: Capsule())
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1)
-                    )
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(palette.accent)
+                    .themeChipBackground(isSelected: true, subtleSelection: true)
                 }
                 .buttonStyle(.plain)
 
@@ -556,11 +561,9 @@ public struct DiscoverView: View {
                     .font(.subheadline.weight(.semibold))
                     .padding(.horizontal, 16)
                     .padding(.vertical, 9)
-                    .background(
-                        canLoadMore ? Color.accentColor : Color(.tertiarySystemFill).opacity(0.4),
-                        in: Capsule()
-                    )
-                    .foregroundStyle(canLoadMore ? Color.white : Color.secondary.opacity(0.4))
+                    .foregroundStyle(canLoadMore ? palette.onAccent : palette.muted.opacity(0.45))
+                    .themeChipBackground(isSelected: canLoadMore)
+                    .opacity(canLoadMore ? 1.0 : 0.55)
                 }
                 .buttonStyle(.plain)
                 .disabled(!canLoadMore || isLoading || isLoadingMore)
@@ -572,11 +575,11 @@ public struct DiscoverView: View {
                     .font(.caption2.weight(.medium))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 4))
+                    .background(palette.surfaceSubtle, in: RoundedRectangle(cornerRadius: 4))
 
                 Text(paginationFooterInfoText)
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.muted)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
 
@@ -594,7 +597,7 @@ public struct DiscoverView: View {
                         Text("回顶部")
                     }
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(palette.accent)
                 }
                 .buttonStyle(.plain)
             }
@@ -606,7 +609,8 @@ public struct DiscoverView: View {
     // MARK: - Jump Page Sheet
 
     private func jumpPageSheet(scrollProxy: ScrollViewProxy) -> some View {
-        CompatNavigationContainer {
+        let palette = themePalette
+        return CompatNavigationContainer {
             VStack(spacing: 24) {
                 VStack(spacing: 6) {
                     Text("跳转到指定页")
@@ -615,7 +619,7 @@ public struct DiscoverView: View {
                     let sizeSuffix = sourcePageSizeDescription.isEmpty ? "" : " (\(sourcePageSizeDescription))"
                     Text("当前处于第 \(currentPage) 页\(totalSuffix) · \(activeSource?.name ?? "在线图源")\(sizeSuffix)")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.muted)
                 }
                 .padding(.top, 10)
 
@@ -629,24 +633,24 @@ public struct DiscoverView: View {
                     } label: {
                         Image(systemName: "minus.circle.fill")
                             .font(.system(size: 32))
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(palette.accent)
                     }
                     .buttonStyle(.plain)
 
                     HStack {
                         Text("第")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(palette.muted)
                         TextField("页码", text: $jumpTargetPageInput)
                             .keyboardType(.numberPad)
                             .multilineTextAlignment(.center)
                             .font(.title2.weight(.bold).monospacedDigit())
                             .frame(width: 80)
                         Text("页")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(palette.muted)
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                    .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 12))
+                    .themeCardPanel(defaultCornerRadius: 12)
 
                     Button {
                         let num = Int(jumpTargetPageInput) ?? currentPage
@@ -655,7 +659,7 @@ public struct DiscoverView: View {
                     } label: {
                         Image(systemName: "plus.circle.fill")
                             .font(.system(size: 32))
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(palette.accent)
                     }
                     .buttonStyle(.plain)
                 }
@@ -664,7 +668,7 @@ public struct DiscoverView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("快速步进")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.muted)
 
                     HStack(spacing: 8) {
                         quickStepButton(delta: -10)
@@ -717,8 +721,11 @@ public struct DiscoverView: View {
                             .font(.headline)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 14)
-                            .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 14))
-                            .foregroundStyle(.white)
+                            .background(
+                                RoundedRectangle(cornerRadius: palette.isArchive ? 4.5 : 14, style: .continuous)
+                                    .fill(palette.accent)
+                            )
+                            .foregroundStyle(palette.onAccent)
                     }
                     .buttonStyle(.plain)
 
@@ -726,11 +733,13 @@ public struct DiscoverView: View {
                         showingJumpSheet = false
                     }
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.muted)
                 }
                 .padding(.horizontal, 20)
                 .padding(.bottom, 16)
             }
+            .background(ArchivePageBackground(showHeaderDiagram: false))
+            .environment(\.appVisualTheme, visualTheme)
             .compatPresentationDetentsHeight(380)
             .compatPresentationDragIndicatorVisible()
         }

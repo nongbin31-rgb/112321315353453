@@ -66,6 +66,7 @@ public struct WifiTransferView: View {
             } footer: {
                 Text("确保电脑/平板与当前设备处于同一 Wi-Fi（或连接此设备的个人热点），在浏览器打开上方地址即可拖拽上传 CBZ / ZIP / PDF / EPUB、多卷合集文件夹或散装图片文件夹。")
             }
+            .themeListRowSurface(store.appVisualTheme)
 
             if !manager.activeTransfers.isEmpty {
                 Section("正在接收文件") {
@@ -163,8 +164,12 @@ public struct WifiTransferView: View {
                         .padding(.vertical, 2)
                     }
                 }
+                .themeListRowSurface(store.appVisualTheme)
             }
         }
+        .compatScrollContentBackgroundHidden()
+        .background(ArchivePageBackground())
+        .environment(\.appVisualTheme, store.appVisualTheme)
         .navigationTitle("WiFi 局域网传书")
         .navigationBarTitleDisplayMode(.inline)
     }

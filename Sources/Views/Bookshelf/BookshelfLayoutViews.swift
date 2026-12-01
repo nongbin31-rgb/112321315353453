@@ -64,6 +64,11 @@ struct BookshelfLayoutCollectionView: View {
     @Binding var focusFilter: BookshelfFocusFilter
     @ObservedObject var store: AppStore
     let callbacks: BookshelfViewCallbacks
+    @Environment(\.appVisualTheme) private var visualTheme
+
+    private var themePalette: AppThemePalette {
+        AppTheme.palette(for: visualTheme)
+    }
 
     var body: some View {
         switch style {
@@ -169,6 +174,11 @@ private struct BookshelfFocusShelfView: View {
     @Binding var focusFilter: BookshelfFocusFilter
     @ObservedObject var store: AppStore
     let callbacks: BookshelfViewCallbacks
+    @Environment(\.appVisualTheme) private var visualTheme
+
+    private var themePalette: AppThemePalette {
+        AppTheme.palette(for: visualTheme)
+    }
 
     /// 聚焦续读下方书架每行列数（默认 4 本，支持双指捏合在 2~5 本间无缝切换并持久化记忆）
     @AppStorage("bookshelf_focus_grid_columns_v2") private var storedCompactColumns: Int = 4
@@ -305,13 +315,10 @@ private struct BookshelfFocusShelfView: View {
                                     .opacity(isActive ? 0.9 : 0.72)
                             }
                             .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(isActive ? Color.white : Color.secondary)
+                            .foregroundStyle(isActive ? themePalette.onAccent : themePalette.muted)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6.5)
-                            .background(
-                                isActive ? Color.accentColor : Color(uiColor: .secondarySystemFill),
-                                in: Capsule()
-                            )
+                            .themeChipBackground(isSelected: isActive)
                         }
                         .buttonStyle(.plain)
                     }
@@ -323,10 +330,10 @@ private struct BookshelfFocusShelfView: View {
                 VStack(spacing: 10) {
                     Image(systemName: "line.3.horizontal.decrease.circle")
                         .font(.system(size: 32))
-                        .foregroundStyle(Color.secondary.opacity(0.7))
+                        .foregroundStyle(themePalette.muted.opacity(0.7))
                     Text("「\(focusFilter.title)」分类下暂无漫画")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(themePalette.ink)
                     Button {
                         withAnimation(.easeInOut(duration: 0.2)) {
                             focusFilter = .all
@@ -336,8 +343,8 @@ private struct BookshelfFocusShelfView: View {
                             .font(.caption.weight(.semibold))
                             .padding(.horizontal, 14)
                             .padding(.vertical, 6)
-                            .background(Color.accentColor.opacity(0.12), in: Capsule())
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(themePalette.accent)
+                            .themeChipBackground(isSelected: true, subtleSelection: true)
                     }
                     .buttonStyle(.plain)
                 }
@@ -641,6 +648,11 @@ private struct BookshelfPinchZoomInstaller: UIViewRepresentable {
 /// 顶部「继续阅读」焦点大卡
 private struct BookshelfHeroResumeCard: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appVisualTheme) private var visualTheme
+
+    private var themePalette: AppThemePalette {
+        AppTheme.palette(for: visualTheme)
+    }
 
     let manga: Manga
     let progress: ReadingProgress?
@@ -748,25 +760,31 @@ private struct BookshelfHeroResumeCard: View {
                         HStack(spacing: 5) {
                             Text(eyebrowTitle)
                                 .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(isCompleted ? Color.green : Color.accentColor)
+                                .foregroundStyle(isCompleted ? Color.green : themePalette.accent)
 
                             if let relativeTimeText {
                                 Text("· \(relativeTimeText)")
                                     .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(themePalette.muted)
                                     .lineLimit(1)
+                            }
+
+                            Spacer(minLength: 4)
+
+                            if themePalette.isArchive {
+                                ArchiveCodeLabel("FEATURED")
                             }
                         }
 
                         Text(meta.cleanTitle)
                             .font(.system(size: 16, weight: .bold))
-                            .foregroundStyle(.primary)
+                            .foregroundStyle(themePalette.ink)
                             .lineLimit(1)
                             .padding(.top, 3)
 
                         Text(subtitleLine)
                             .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(themePalette.muted)
                             .lineLimit(1)
                             .padding(.top, 2)
 
@@ -774,14 +792,14 @@ private struct BookshelfHeroResumeCard: View {
                             HStack(spacing: 6) {
                                 Text(progressLeadingText)
                                     .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(themePalette.muted)
                                     .lineLimit(1)
                                 Spacer(minLength: 6)
                                 Text(progressTrailingText)
                                     .font(.system(size: 11, weight: .bold))
                                     .monospacedDigit()
                                     .foregroundStyle(
-                                        !hasProgress ? Color.secondary : (isCompleted ? Color.green : Color.accentColor)
+                                        !hasProgress ? themePalette.muted : (isCompleted ? Color.green : themePalette.accent)
                                     )
                             }
 
@@ -799,10 +817,10 @@ private struct BookshelfHeroResumeCard: View {
                             } else if let tag = MangaTitleMetadataParser.displayTags(for: manga, metadata: meta, limit: 1).first {
                                 Text(tag)
                                     .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(themePalette.muted)
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 3)
-                                    .background(Color(uiColor: .secondarySystemFill), in: Capsule())
+                                    .themeChipBackground(isSelected: false)
                             }
                             Spacer(minLength: 92)
                         }
@@ -813,20 +831,21 @@ private struct BookshelfHeroResumeCard: View {
                 }
                 .padding(14)
                 .background(heroCardBackground)
-                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: themePalette.isArchive ? 5 : 20, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    RoundedRectangle(cornerRadius: themePalette.isArchive ? 5 : 20, style: .continuous)
                         .strokeBorder(
-                            colorScheme == .dark
-                                ? Color.white.opacity(0.10)
-                                : Color.black.opacity(0.06),
+                            themePalette.isArchive
+                                ? themePalette.hairline
+                                : (colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.06)),
                             lineWidth: 0.75
                         )
                 )
+                .archiveRegistrationCorners(inset: -3)
                 .shadow(
-                    color: colorScheme == .dark
-                        ? Color.black.opacity(0.45)
-                        : Color.black.opacity(0.07),
+                    color: themePalette.isArchive
+                        ? Color.clear
+                        : (colorScheme == .dark ? Color.black.opacity(0.45) : Color.black.opacity(0.07)),
                     radius: colorScheme == .dark ? 10 : 14,
                     y: 6
                 )
@@ -845,7 +864,7 @@ private struct BookshelfHeroResumeCard: View {
                     if isLaunching {
                         ProgressView()
                             .progressViewStyle(.circular)
-                            .tint(.white)
+                            .tint(isCompleted ? .white : themePalette.onAccent)
                             .scaleEffect(0.72)
                             .frame(width: 12, height: 12)
                     } else {
@@ -855,15 +874,17 @@ private struct BookshelfHeroResumeCard: View {
                     Text(isLaunching ? "载入中" : ctaTitle)
                         .font(.system(size: 12, weight: .bold))
                 }
-                .foregroundStyle(.white)
+                .foregroundStyle(isCompleted ? Color.white : themePalette.onAccent)
                 .padding(.horizontal, 13)
                 .padding(.vertical, 6.5)
                 .background(
-                    (isCompleted ? Color.green : Color.accentColor),
-                    in: Capsule()
+                    RoundedRectangle(cornerRadius: themePalette.isArchive ? 4 : 999, style: .continuous)
+                        .fill(isCompleted ? Color.green : themePalette.accent)
                 )
                 .shadow(
-                    color: (isCompleted ? Color.green : Color.accentColor).opacity(0.28),
+                    color: themePalette.isArchive
+                        ? Color.clear
+                        : (isCompleted ? Color.green : Color.accentColor).opacity(0.28),
                     radius: 6,
                     y: 3
                 )
@@ -877,17 +898,19 @@ private struct BookshelfHeroResumeCard: View {
 
     private var heroCardBackground: some View {
         ZStack {
-            Color(uiColor: .secondarySystemGroupedBackground)
+            themePalette.surface
 
-            RadialGradient(
-                colors: [
-                    Color.accentColor.opacity(colorScheme == .dark ? 0.16 : 0.10),
-                    Color.clear
-                ],
-                center: .topLeading,
-                startRadius: 8,
-                endRadius: 210
-            )
+            if !themePalette.isArchive {
+                RadialGradient(
+                    colors: [
+                        Color.accentColor.opacity(colorScheme == .dark ? 0.16 : 0.10),
+                        Color.clear
+                    ],
+                    center: .topLeading,
+                    startRadius: 8,
+                    endRadius: 210
+                )
+            }
         }
     }
 }
@@ -1523,7 +1546,6 @@ private struct BookshelfReadingTimelineView: View {
             }
         }
         .padding(.bottom, 12)
-        .background(Color(uiColor: .systemGroupedBackground))
     }
 
     @ViewBuilder
@@ -1578,6 +1600,11 @@ private struct BookshelfReadingTimelineView: View {
 
 private struct BookshelfTimelineRow: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appVisualTheme) private var visualTheme
+
+    private var themePalette: AppThemePalette {
+        AppTheme.palette(for: visualTheme)
+    }
 
     let manga: Manga
     let progress: ReadingProgress?
@@ -1724,7 +1751,7 @@ private struct BookshelfTimelineRow: View {
                 } label: {
                     ZStack {
                         Circle()
-                            .fill(Color.accentColor.opacity(0.13))
+                            .fill(themePalette.accentSoft)
                             .frame(width: 32, height: 32)
                         if isLaunching {
                             ProgressView()
@@ -1733,7 +1760,7 @@ private struct BookshelfTimelineRow: View {
                         } else {
                             Image(systemName: "play.fill")
                                 .font(.system(size: 11.5, weight: .bold))
-                                .foregroundStyle(Color.accentColor)
+                                .foregroundStyle(themePalette.accent)
                                 .offset(x: 1)
                         }
                     }
@@ -1744,30 +1771,21 @@ private struct BookshelfTimelineRow: View {
             }
         }
         .padding(10)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color(uiColor: .secondarySystemGroupedBackground))
-        )
+        .themeCardPanel(defaultCornerRadius: 14)
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(
-                    isEditing && isSelected
-                        ? Color.accentColor
-                        : (colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)),
-                    lineWidth: isEditing && isSelected ? 1.5 : 0.6
-                )
-        )
-        .shadow(
-            color: colorScheme == .dark ? Color.black.opacity(0.28) : Color.black.opacity(0.04),
-            radius: 5,
-            y: 2
+            Group {
+                if isEditing && isSelected {
+                    RoundedRectangle(cornerRadius: themePalette.resolvedPanelRadius(defaultRadius: 14), style: .continuous)
+                        .strokeBorder(themePalette.accent, lineWidth: 1.5)
+                }
+            }
         )
         .padding(.leading, 24)
         .overlay(alignment: .leading) {
             VStack(spacing: 0) {
                 Rectangle()
-                    .fill(isFirstInSection ? Color.clear : Color(uiColor: .separator).opacity(0.6))
-                    .frame(width: 1.5)
+                    .fill(isFirstInSection ? Color.clear : themePalette.hairline)
+                    .frame(width: 1.2)
                     .frame(maxHeight: .infinity)
 
                 Circle()
@@ -1775,12 +1793,12 @@ private struct BookshelfTimelineRow: View {
                     .frame(width: 9, height: 9)
                     .overlay(
                         Circle()
-                            .stroke(Color(uiColor: .systemGroupedBackground), lineWidth: 2.5)
+                            .stroke(themePalette.canvas, lineWidth: 2.5)
                     )
 
                 Rectangle()
-                    .fill(isLastInSection ? Color.clear : Color(uiColor: .separator).opacity(0.6))
-                    .frame(width: 1.5)
+                    .fill(isLastInSection ? Color.clear : themePalette.hairline)
+                    .frame(width: 1.2)
                     .frame(maxHeight: .infinity)
             }
             .frame(width: 14)
@@ -1794,6 +1812,7 @@ private struct BookshelfTimelineRow: View {
 
 /// 封面底部半透明细进度轨
 private struct BookshelfCoverBottomProgressBar: View {
+    @Environment(\.appVisualTheme) private var visualTheme
     let progress: ReadingProgress
     let height: CGFloat
 
@@ -1805,13 +1824,14 @@ private struct BookshelfCoverBottomProgressBar: View {
     }
 
     var body: some View {
+        let palette = AppTheme.palette(for: visualTheme)
         GeometryReader { geo in
             ZStack(alignment: .leading) {
                 Rectangle()
                     .fill(Color.black.opacity(0.38))
 
                 Rectangle()
-                    .fill(progress.isCompleted ? Color.green : Color.accentColor)
+                    .fill(progress.isCompleted ? Color.green : palette.accent)
                     .frame(width: max(4, geo.size.width * ratio))
             }
         }
@@ -1821,20 +1841,22 @@ private struct BookshelfCoverBottomProgressBar: View {
 
 /// 独立线性进度条（Hero 焦点卡与进度列表共用）
 private struct BookshelfLinearProgressTrack: View {
+    @Environment(\.appVisualTheme) private var visualTheme
     let ratio: Double
     let isCompleted: Bool
     let height: CGFloat
 
     var body: some View {
+        let palette = AppTheme.palette(for: visualTheme)
         GeometryReader { geo in
             let clamped = min(1.0, max(0.0, ratio))
             ZStack(alignment: .leading) {
                 Capsule()
-                    .fill(Color(uiColor: .secondarySystemFill))
+                    .fill(palette.surfaceSubtle)
 
                 if clamped > 0 {
                     Capsule()
-                        .fill(isCompleted ? Color.green : Color.accentColor)
+                        .fill(isCompleted ? Color.green : palette.accent)
                         .frame(width: max(height, geo.size.width * clamped))
                 }
             }
@@ -1845,9 +1867,11 @@ private struct BookshelfLinearProgressTrack: View {
 
 /// 书脊左侧微弱折痕高光（提升实体封面层次感）
 private struct BookshelfCoverSpineCrease: View {
+    @Environment(\.appVisualTheme) private var visualTheme
     let cornerRadius: CGFloat
 
     var body: some View {
+        let effectiveRadius = AppTheme.palette(for: visualTheme).resolvedCoverRadius(defaultRadius: cornerRadius)
         LinearGradient(
             stops: [
                 .init(color: .white.opacity(0.24), location: 0.0),
@@ -1859,32 +1883,35 @@ private struct BookshelfCoverSpineCrease: View {
             startPoint: .leading,
             endPoint: .trailing
         )
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: effectiveRadius, style: .continuous))
         .allowsHitTesting(false)
     }
 }
 
 /// 批量多选勾选浮层
 private struct BookshelfSelectionOverlay: View {
+    @Environment(\.appVisualTheme) private var visualTheme
     let isSelected: Bool
     let cornerRadius: CGFloat
     var compact: Bool = false
 
     var body: some View {
+        let palette = AppTheme.palette(for: visualTheme)
+        let effectiveRadius = palette.resolvedCoverRadius(defaultRadius: cornerRadius)
         ZStack(alignment: .topTrailing) {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(isSelected ? Color.accentColor.opacity(0.18) : Color.black.opacity(0.10))
+            RoundedRectangle(cornerRadius: effectiveRadius, style: .continuous)
+                .fill(isSelected ? palette.accent.opacity(0.18) : Color.black.opacity(0.10))
 
             let badgeSize: CGFloat = compact ? 20 : 22
             ZStack {
                 Circle()
-                    .fill(isSelected ? Color.accentColor : Color.black.opacity(0.38))
+                    .fill(isSelected ? palette.accent : Color.black.opacity(0.38))
                     .frame(width: badgeSize, height: badgeSize)
 
                 if isSelected {
                     Image(systemName: "checkmark")
                         .font(.system(size: compact ? 10.5 : 11.5, weight: .bold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(palette.onAccent)
                 } else {
                     Circle()
                         .strokeBorder(Color.white.opacity(0.92), lineWidth: 1.5)

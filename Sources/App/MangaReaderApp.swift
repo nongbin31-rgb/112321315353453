@@ -11,6 +11,8 @@ public struct KedaOnlineReaderApp: App {
         WindowGroup {
             RootTabView()
                 .environmentObject(store)
+                .environment(\.appVisualTheme, store.appVisualTheme)
+                .tint(store.appVisualTheme.isArchive ? AppTheme.palette(for: .archive).ink : .accentColor)
                 .onAppear {
                     store.applyWindowInterfaceStyle()
                     WifiTransferManager.shared.bindAndAutoStartIfNeeded(store: store)

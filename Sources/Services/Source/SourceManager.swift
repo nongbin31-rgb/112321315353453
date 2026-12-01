@@ -166,6 +166,12 @@ public final class AppStore: ObservableObject {
             applyWindowInterfaceStyle()
         }
     }
+    @Published public var appVisualTheme: AppVisualTheme = .archive {
+        didSet {
+            save(appVisualTheme, key: Keys.appVisualTheme)
+            applyWindowInterfaceStyle()
+        }
+    }
     @Published public var selectedSourceID: String = ""
 
     private enum Keys {
@@ -217,6 +223,7 @@ public final class AppStore: ObservableObject {
         static let enableUpscalerPreload = "keda_online_enable_upscaler_preload_v1"
         static let preloadNextChapter = "keda_online_preload_next_chapter_v1"
         static let appColorScheme = "keda_online_app_color_scheme_v1"
+        static let appVisualTheme = "keda_online_app_visual_theme_v1"
         static let builtinSourcesOrderV2 = "keda_builtin_sources_order_v2"
     }
 
@@ -362,6 +369,7 @@ public final class AppStore: ObservableObject {
         self.enableUpscalerPreload = load(key: Keys.enableUpscalerPreload) ?? true
         self.preloadNextChapter = load(key: Keys.preloadNextChapter) ?? true
         self.appColorScheme = load(key: Keys.appColorScheme) ?? .followSystem
+        self.appVisualTheme = load(key: Keys.appVisualTheme) ?? .archive
         applyWindowInterfaceStyle()
         #if canImport(UIKit)
         NotificationCenter.default.addObserver(
@@ -376,16 +384,13 @@ public final class AppStore: ObservableObject {
         #endif
     }
 
-    /// 同步全局所有窗口的浅色 / 深色 / 跟随系统外观风格（覆盖弹窗、全屏阅读器与 UIKit 容器）
+    /// 同步全局所有窗口的浅色 / 深色 / 跟随系统外观与纸墨档案主题风格（覆盖弹窗、全屏阅读器与 UIKit 容器）
     public func applyWindowInterfaceStyle() {
         #if canImport(UIKit)
-        let style = appColorScheme.userInterfaceStyle
-        for scene in UIApplication.shared.connectedScenes {
-            guard let windowScene = scene as? UIWindowScene else { continue }
-            for window in windowScene.windows where window.overrideUserInterfaceStyle != style {
-                window.overrideUserInterfaceStyle = style
-            }
-        }
+        AppTheme.applyGlobalUIKitAppearance(
+            theme: appVisualTheme,
+            interfaceStyle: appColorScheme.userInterfaceStyle
+        )
         #endif
     }
 

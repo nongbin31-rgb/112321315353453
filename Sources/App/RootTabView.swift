@@ -15,6 +15,7 @@ public struct RootTabView: View {
     public init() {}
 
     public var body: some View {
+        let palette = AppTheme.palette(for: store.appVisualTheme)
         TabView(selection: $selectedTab) {
             BookshelfView(selectedTab: $selectedTab)
                 .tabItem {
@@ -34,6 +35,8 @@ public struct RootTabView: View {
                 }
                 .tag(AppTab.history)
         }
+        .environment(\.appVisualTheme, store.appVisualTheme)
+        .tint(palette.isArchive ? palette.ink : .accentColor)
         .overlay(alignment: .top) {
             if let message = externalImportBanner {
                 HStack(spacing: 8) {
@@ -42,13 +45,19 @@ public struct RootTabView: View {
                         .frame(width: 6, height: 6)
                     Text(message)
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(.white)
+                        .foregroundColor(palette.isArchive ? palette.onAccent : .white)
                         .lineLimit(1)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 9)
-                .background(Capsule().fill(Color.black.opacity(0.84)))
-                .shadow(color: Color.black.opacity(0.24), radius: 10, y: 4)
+                .background(
+                    RoundedRectangle(
+                        cornerRadius: palette.isArchive ? 4.5 : 999,
+                        style: .continuous
+                    )
+                    .fill(palette.isArchive ? palette.accent : Color.black.opacity(0.84))
+                )
+                .shadow(color: Color.black.opacity(palette.isArchive ? 0.12 : 0.24), radius: 10, y: 4)
                 .padding(.top, 12)
                 .transition(.move(edge: .top).combined(with: .opacity))
             }

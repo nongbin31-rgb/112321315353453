@@ -347,6 +347,7 @@ public extension View {
 
 /// 顶部栏通用设置入口按钮（与书架 / 发现 / 足迹顶栏视觉与交互一致）
 public struct HeaderSettingsButton: View {
+    @Environment(\.appVisualTheme) private var visualTheme
     public var buttonSize: CGFloat
     public var iconSize: CGFloat
 
@@ -356,14 +357,22 @@ public struct HeaderSettingsButton: View {
     }
 
     public var body: some View {
+        let palette = AppTheme.palette(for: visualTheme)
         NavigationLink {
             SettingsView(embeddedInNavigation: true)
         } label: {
             Image(systemName: "gearshape")
                 .font(.system(size: iconSize, weight: .semibold))
-                .foregroundStyle(.primary)
+                .foregroundStyle(palette.ink)
                 .frame(width: buttonSize, height: buttonSize)
-                .background(Color(uiColor: .secondarySystemFill), in: Circle())
+                .background(
+                    Circle()
+                        .fill(palette.isArchive ? palette.surface : palette.surfaceSubtle)
+                )
+                .overlay(
+                    Circle()
+                        .strokeBorder(palette.isArchive ? palette.hairline : Color.clear, lineWidth: 0.7)
+                )
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)

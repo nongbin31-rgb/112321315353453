@@ -3,7 +3,12 @@ import SwiftUI
 /// 在线收藏书架（4 套原生高阶视图 + 真实数据排序 + 批量管理 + 撤销恢复 + 一键续读直达阅读器）
 public struct BookshelfView: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.appVisualTheme) private var visualTheme
     @Binding var selectedTab: AppTab
+
+    private var themePalette: AppThemePalette {
+        AppTheme.palette(for: visualTheme)
+    }
 
     @State private var searchText = ""
     @State private var focusFilter: BookshelfFocusFilter = .all
@@ -216,12 +221,6 @@ public struct BookshelfView: View {
                                 await checkBookshelfUpdates(forceAll: false, silent: false)
                             }
                             .compatScrollIndicatorsHidden(store.bookshelfLayoutStyle == .readingTimeline)
-                            .background(
-                                (store.bookshelfLayoutStyle == .readingTimeline
-                                    ? Color(uiColor: .systemGroupedBackground)
-                                    : Color.clear)
-                                .ignoresSafeArea(edges: .bottom)
-                            )
                             .compatScrollDismissesKeyboard()
                         }
                     }
@@ -242,6 +241,7 @@ public struct BookshelfView: View {
                 }
             }
             .animation(.spring(response: 0.32, dampingFraction: 0.86), value: isEditing)
+            .background(ArchivePageBackground())
             .navigationTitle("书架")
             .navigationBarTitleDisplayMode(.inline)
             .compatNavigationBarHidden(true)
@@ -352,14 +352,15 @@ public struct BookshelfView: View {
     // MARK: - Header Bar
 
     private var bookshelfHeaderBar: some View {
-        HStack(alignment: .center, spacing: 10) {
+        let palette = themePalette
+        return HStack(alignment: .center, spacing: 10) {
             if isEditing {
                 Button {
                     toggleSelectAll()
                 } label: {
                     Text(isAllVisibleSelected ? "取消全选" : "全选")
                         .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(palette.accent)
                         .padding(.vertical, 6)
                         .contentShape(Rectangle())
                 }
@@ -370,7 +371,7 @@ public struct BookshelfView: View {
 
                 Text(activeSelectedKeys.isEmpty ? "选择漫画" : "已选 \(activeSelectedKeys.count) 本")
                     .font(.headline.weight(.bold))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(palette.ink)
                     .monospacedDigit()
 
                 Spacer(minLength: 8)
@@ -380,26 +381,26 @@ public struct BookshelfView: View {
                 } label: {
                     Text("完成")
                         .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(palette.accent)
                         .padding(.vertical, 6)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             } else {
                 HStack(alignment: .center, spacing: 8) {
-                    Text("书架")
-                        .font(.largeTitle.bold())
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
+                    ArchiveMastheadTitle(
+                        title: "书架",
+                        code: "01 / SHELF ARCHIVE"
+                    )
 
                     if !store.bookshelf.isEmpty {
                         Text("\(store.bookshelf.count)本")
                             .font(.caption.weight(.semibold))
                             .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(palette.muted)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
-                            .background(Color(uiColor: .secondarySystemFill), in: Capsule())
+                            .themeChipBackground(isSelected: false)
                     }
                 }
 
@@ -411,10 +412,10 @@ public struct BookshelfView: View {
                     } label: {
                         Text("选择")
                             .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.primary)
+                            .foregroundStyle(palette.ink)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
-                            .background(Color(uiColor: .secondarySystemFill), in: Capsule())
+                            .themeChipBackground(isSelected: false)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("进入批量管理")
@@ -439,16 +440,23 @@ public struct BookshelfView: View {
                     ZStack(alignment: .topTrailing) {
                         Image(systemName: "plus")
                             .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(.primary)
+                            .foregroundStyle(palette.ink)
                             .frame(width: 32, height: 32)
-                            .background(Color(uiColor: .secondarySystemFill), in: Circle())
+                            .background(
+                                Circle()
+                                    .fill(palette.isArchive ? palette.surface : palette.surfaceSubtle)
+                            )
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(palette.isArchive ? palette.hairline : Color.clear, lineWidth: 0.7)
+                            )
                             .contentShape(Circle())
 
                         if wifiTransfer.isRunning {
                             Circle()
                                 .fill(Color.green)
                                 .frame(width: 8, height: 8)
-                                .overlay(Circle().stroke(Color(uiColor: .systemBackground), lineWidth: 1.5))
+                                .overlay(Circle().stroke(palette.canvas, lineWidth: 1.5))
                                 .offset(x: 1, y: -1)
                         }
                     }
@@ -534,11 +542,19 @@ public struct BookshelfView: View {
                 }
             }
         } label: {
+            let palette = themePalette
             Image(systemName: store.bookshelfLayoutStyle.iconName)
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(palette.accent)
                 .frame(width: 32, height: 32)
-                .background(Color.accentColor.opacity(0.12), in: Circle())
+                .background(
+                    Circle()
+                        .fill(palette.isArchive ? palette.surface : palette.accentSoft)
+                )
+                .overlay(
+                    Circle()
+                        .strokeBorder(palette.isArchive ? palette.hairline : Color.clear, lineWidth: 0.7)
+                )
                 .contentShape(Circle())
         }
         .accessibilityLabel("切换书架视图与排序，当前为\(store.bookshelfLayoutStyle.displayName)")
@@ -547,10 +563,11 @@ public struct BookshelfView: View {
     // MARK: - Search Bar
 
     private var bookshelfSearchBar: some View {
-        HStack(spacing: 8) {
+        let palette = themePalette
+        return HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .font(.subheadline.weight(.medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.muted)
 
             TextField("搜索收藏的漫画", text: $searchText)
                 .font(.subheadline)
@@ -564,7 +581,7 @@ public struct BookshelfView: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.muted)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("清空搜索")
@@ -572,7 +589,7 @@ public struct BookshelfView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .themeSearchBarContainer()
         .padding(.horizontal, 16)
         .padding(.top, 6)
         .padding(.bottom, 6)
@@ -660,11 +677,19 @@ public struct BookshelfView: View {
                 Button {
                     showingGroupManagerSheet = true
                 } label: {
+                    let palette = themePalette
                     Image(systemName: "plus")
                         .font(.system(size: 12, weight: .bold))
-                        .foregroundColor(.secondary)
+                        .foregroundColor(palette.muted)
                         .frame(width: 28, height: 28)
-                        .background(Circle().fill(Color(uiColor: .secondarySystemFill)))
+                        .background(
+                            Circle()
+                                .fill(palette.isArchive ? palette.surface : palette.surfaceSubtle)
+                        )
+                        .overlay(
+                            Circle()
+                                .strokeBorder(palette.isArchive ? palette.hairline : Color.clear, lineWidth: 0.7)
+                        )
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("新建或管理书架分组")
@@ -681,8 +706,8 @@ public struct BookshelfView: View {
         isSelected: Bool,
         action: @escaping () -> Void
     ) -> some View {
-        let fgColor: Color = isSelected ? .white : .primary
-        let bgColor: Color = isSelected ? Color.accentColor : Color(uiColor: .secondarySystemFill)
+        let palette = themePalette
+        let fgColor: Color = isSelected ? palette.onAccent : palette.ink
 
         return Button(action: action) {
             HStack(spacing: 4) {
@@ -699,7 +724,7 @@ public struct BookshelfView: View {
             .foregroundColor(fgColor)
             .padding(.horizontal, 11)
             .padding(.vertical, 6)
-            .background(Capsule().fill(bgColor))
+            .themeChipBackground(isSelected: isSelected)
         }
         .buttonStyle(.plain)
     }
@@ -709,6 +734,7 @@ public struct BookshelfView: View {
     private var batchActionBar: some View {
         let count = activeSelectedKeys.count
         let disabled = count == 0
+        let palette = themePalette
 
         return HStack(spacing: 0) {
             Button {
@@ -720,7 +746,7 @@ public struct BookshelfView: View {
                     Text("分组")
                         .font(.system(size: 11, weight: .semibold))
                 }
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(palette.accent)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
                 .contentShape(Rectangle())
@@ -741,7 +767,7 @@ public struct BookshelfView: View {
                     Text("标为已读")
                         .font(.system(size: 11, weight: .semibold))
                 }
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(palette.accent)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
                 .contentShape(Rectangle())
@@ -762,7 +788,7 @@ public struct BookshelfView: View {
                     Text("重置进度")
                         .font(.system(size: 11, weight: .semibold))
                 }
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(palette.accent)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
                 .contentShape(Rectangle())
@@ -854,8 +880,8 @@ public struct BookshelfView: View {
                     .font(.subheadline.weight(.semibold))
                     .padding(.horizontal, 16)
                     .padding(.vertical, 7)
-                    .background(Color.accentColor.opacity(0.12), in: Capsule())
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(themePalette.accent)
+                    .themeChipBackground(isSelected: true, subtleSelection: true)
             }
             .buttonStyle(.plain)
             .padding(.top, 2)
@@ -884,8 +910,8 @@ public struct BookshelfView: View {
                     .font(.subheadline.weight(.semibold))
                     .padding(.horizontal, 16)
                     .padding(.vertical, 7)
-                    .background(Color.accentColor.opacity(0.12), in: Capsule())
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(themePalette.accent)
+                    .themeChipBackground(isSelected: true, subtleSelection: true)
             }
             .buttonStyle(.plain)
             .padding(.top, 2)
@@ -894,15 +920,17 @@ public struct BookshelfView: View {
     }
 
     private var emptyStateView: some View {
-        VStack(spacing: 16) {
+        let palette = themePalette
+        return VStack(spacing: 16) {
             Image(systemName: "books.vertical")
                 .font(.system(size: 52))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.muted)
             Text("书架还是空的")
                 .font(.title3.weight(.semibold))
+                .foregroundStyle(palette.ink)
             Text("从在线图源发现并收藏漫画，即可在此快速追更与续读。")
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.muted)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 36)
             Button {
@@ -910,10 +938,15 @@ public struct BookshelfView: View {
             } label: {
                 Label("前往在线发现", systemImage: "safari")
                     .font(.headline)
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 10)
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 11)
+                    .foregroundStyle(palette.onAccent)
+                    .background(
+                        RoundedRectangle(cornerRadius: palette.isArchive ? 4.5 : 12, style: .continuous)
+                            .fill(palette.accent)
+                    )
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.plain)
             .padding(.top, 4)
 
             Button {
@@ -1283,11 +1316,14 @@ private struct BookshelfReaderLaunchPayload: Identifiable {
 }
 
 struct MangaGridCard: View {
+    @Environment(\.appVisualTheme) private var visualTheme
+
     let manga: Manga
     let progress: ReadingProgress?
     var sourceBadge: String? = nil
 
     var body: some View {
+        let palette = AppTheme.palette(for: visualTheme)
         VStack(alignment: .leading, spacing: 6) {
             AsyncMangaCoverView(
                 urlString: manga.coverURL,
@@ -1304,7 +1340,10 @@ struct MangaGridCard: View {
                         .lineLimit(1)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2.5)
-                        .background(.black.opacity(0.62), in: Capsule())
+                        .background(
+                            RoundedRectangle(cornerRadius: palette.isArchive ? 3 : 999, style: .continuous)
+                                .fill(Color.black.opacity(0.68))
+                        )
                         .padding(6)
                 }
             }
@@ -1315,15 +1354,18 @@ struct MangaGridCard: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(.black.opacity(0.65), in: Capsule())
+                        .background(
+                            RoundedRectangle(cornerRadius: palette.isArchive ? 3 : 999, style: .continuous)
+                                .fill(Color.black.opacity(0.68))
+                        )
                         .padding(6)
                 }
             }
-            .shadow(color: .black.opacity(0.08), radius: 4, y: 2)
+            .shadow(color: .black.opacity(palette.isArchive ? 0.03 : 0.08), radius: 4, y: 2)
 
             Text(manga.title)
                 .font(.subheadline.weight(.medium))
-                .foregroundStyle(.primary)
+                .foregroundStyle(palette.ink)
                 .compatLineLimitReservesSpace(2, fallbackHeight: 38)
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .topLeading)

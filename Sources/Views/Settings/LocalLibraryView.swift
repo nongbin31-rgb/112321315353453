@@ -57,6 +57,7 @@ public struct LocalLibraryView: View {
             } footer: {
                 Text("支持从「文件」多选导入 .cbz / .zip / .pdf / .epub，或开启「WiFi 局域网传书」在电脑浏览器拖拽上传多卷合集文件夹与散装图片目录（自动无损封装为 CBZ）。")
             }
+            .themeListRowSurface(store.appVisualTheme)
 
             if let noticeText {
                 Section {
@@ -139,6 +140,7 @@ public struct LocalLibraryView: View {
                         }
                     }
                 }
+                .themeListRowSurface(store.appVisualTheme)
 
                 Section {
                     Button(role: .destructive) {
@@ -147,8 +149,11 @@ public struct LocalLibraryView: View {
                         Label("清空全部本地漫画文件", systemImage: "trash")
                     }
                 }
+                .themeListRowSurface(store.appVisualTheme)
             }
         }
+        .compatScrollContentBackgroundHidden()
+        .background(ArchivePageBackground())
         .navigationTitle("本地漫画库")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showingImporter) {

@@ -209,8 +209,11 @@ public struct OfflineDownloadsView: View {
                 } footer: {
                     Text("离线缓存保存在永久应用存储区，清理「临时浏览图片缓存」时不会被误删，断网时可直接打开阅读。")
                 }
+                .themeListRowSurface(store.appVisualTheme)
             }
         }
+        .compatScrollContentBackgroundHidden()
+        .background(ArchivePageBackground())
         .navigationTitle("离线缓存管理")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

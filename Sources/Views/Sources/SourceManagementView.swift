@@ -58,6 +58,7 @@ public struct SourceManagementView: View {
                         store.sources.move(fromOffsets: fromOffsets, toOffset: toOffset)
                     }
                 }
+                .themeListRowSurface(store.appVisualTheme)
 
                 Section {
                     Button {
@@ -77,7 +78,10 @@ public struct SourceManagementView: View {
                 } footer: {
                     Text("内置已集成 拷贝漫画、漫画柜、禁漫天堂 (JMComic) 与 绅士漫画 (WNACG) 四源并发竞速与自动节点自愈，可在右上角点击编辑自由调整发现页标签顺序。")
                 }
+                .themeListRowSurface(store.appVisualTheme)
             }
+            .compatScrollContentBackgroundHidden()
+            .background(ArchivePageBackground())
             .navigationTitle("在线源")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {

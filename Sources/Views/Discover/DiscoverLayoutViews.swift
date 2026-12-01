@@ -1363,19 +1363,21 @@ private struct DiscoverStatusBadgeLabel: View {
 }
 
 private struct DiscoverMicroCapsule: View {
+    @Environment(\.appVisualTheme) private var visualTheme
     let text: String
     let isAccent: Bool
 
     var body: some View {
+        let palette = AppTheme.palette(for: visualTheme)
         Text(text)
             .font(.system(size: 10.5, weight: .medium))
-            .foregroundStyle(isAccent ? Color.accentColor : Color.secondary)
+            .foregroundStyle(isAccent ? palette.accent : palette.muted)
             .lineLimit(1)
             .padding(.horizontal, 7)
             .padding(.vertical, 2.5)
             .background(
-                isAccent ? Color.accentColor.opacity(0.13) : Color(.secondarySystemFill),
-                in: Capsule()
+                RoundedRectangle(cornerRadius: palette.isArchive ? 3 : 999, style: .continuous)
+                    .fill(isAccent ? palette.accentSoft : palette.surfaceSubtle)
             )
     }
 }

@@ -71,7 +71,12 @@ private struct HistoryReaderLaunchPayload: Identifiable {
 /// 浏览足迹页（完整阅读历史：按时间自然分组 + 搜索与未收藏筛选 + 左滑删除 + 一键补收藏 + 一键续读）
 public struct ReadingHistoryView: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.appVisualTheme) private var visualTheme
     @Binding var selectedTab: AppTab
+
+    private var themePalette: AppThemePalette {
+        AppTheme.palette(for: visualTheme)
+    }
 
     @State private var searchText = ""
     @State private var filterMode: HistoryFilterMode = .all
@@ -174,6 +179,7 @@ public struct ReadingHistoryView: View {
                 }
                 .animation(.spring(response: 0.30, dampingFraction: 0.85), value: hudMessage)
             }
+            .background(ArchivePageBackground())
             .navigationTitle("足迹")
             .navigationBarTitleDisplayMode(.inline)
             .compatNavigationBarHidden(true)
@@ -208,21 +214,22 @@ public struct ReadingHistoryView: View {
     // MARK: - Header & Filter Bars
 
     private var historyHeaderBar: some View {
-        HStack(alignment: .center, spacing: 10) {
+        let palette = themePalette
+        return HStack(alignment: .center, spacing: 10) {
             HStack(alignment: .center, spacing: 8) {
-                Text("足迹")
-                    .font(.largeTitle.bold())
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
+                ArchiveMastheadTitle(
+                    title: "足迹",
+                    code: "03 / READING LOG"
+                )
 
                 if !store.readingHistory.isEmpty {
                     Text("\(store.readingHistory.count)条")
                         .font(.caption.weight(.semibold))
                         .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.muted)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
-                        .background(Color(uiColor: .secondarySystemFill), in: Capsule())
+                        .themeChipBackground(isSelected: false)
                 }
             }
 
@@ -246,11 +253,22 @@ public struct ReadingHistoryView: View {
                 } label: {
                     Image(systemName: store.pauseReadingHistory ? "eye.slash.fill" : "ellipsis.circle")
                         .font(.system(size: 16.5, weight: .semibold))
-                        .foregroundStyle(store.pauseReadingHistory ? Color.orange : Color.accentColor)
+                        .foregroundStyle(store.pauseReadingHistory ? Color.orange : palette.accent)
                         .frame(width: 32, height: 32)
                         .background(
-                            (store.pauseReadingHistory ? Color.orange : Color.accentColor).opacity(0.12),
-                            in: Circle()
+                            Circle()
+                                .fill(
+                                    store.pauseReadingHistory
+                                        ? Color.orange.opacity(0.12)
+                                        : (palette.isArchive ? palette.surface : palette.accentSoft)
+                                )
+                        )
+                        .overlay(
+                            Circle()
+                                .strokeBorder(
+                                    !store.pauseReadingHistory && palette.isArchive ? palette.hairline : Color.clear,
+                                    lineWidth: 0.7
+                                )
                         )
                         .contentShape(Circle())
                 }
@@ -288,10 +306,11 @@ public struct ReadingHistoryView: View {
     }
 
     private var historySearchBar: some View {
-        HStack(spacing: 8) {
+        let palette = themePalette
+        return HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .font(.subheadline.weight(.medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.muted)
 
             TextField("搜索看过的漫画名、作者或标签", text: $searchText)
                 .font(.subheadline)
@@ -305,7 +324,7 @@ public struct ReadingHistoryView: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.muted)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("清空搜索")
@@ -313,14 +332,15 @@ public struct ReadingHistoryView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .themeSearchBarContainer()
         .padding(.horizontal, 16)
         .padding(.top, 6)
         .padding(.bottom, 6)
     }
 
     private var historyFilterBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        let palette = themePalette
+        return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(HistoryFilterMode.allCases) { mode in
                     let isActive = (filterMode == mode)
@@ -339,12 +359,10 @@ public struct ReadingHistoryView: View {
                                 .opacity(isActive ? 0.9 : 0.72)
                         }
                         .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundColor(isActive ? .white : .secondary)
+                        .foregroundColor(isActive ? palette.onAccent : palette.muted)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
-                        .background(
-                            Capsule().fill(isActive ? Color.accentColor : Color(uiColor: .secondarySystemFill))
-                        )
+                        .themeChipBackground(isSelected: isActive)
                     }
                     .buttonStyle(.plain)
                 }
@@ -363,6 +381,7 @@ public struct ReadingHistoryView: View {
                     ForEach(section.items) { item in
                         historyRow(for: item)
                             .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+                            .themeListRowSurface(visualTheme)
                             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                 Button(role: .destructive) {
                                     store.removeHistory(key: item.id)
@@ -402,18 +421,19 @@ public struct ReadingHistoryView: View {
                     HStack {
                         Text(section.bucket.title)
                             .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(themePalette.muted)
                         Spacer()
                         Text("\(section.items.count) 部")
                             .font(.system(size: 11.5, weight: .medium))
                             .monospacedDigit()
-                            .foregroundStyle(Color.secondary.opacity(0.8))
+                            .foregroundStyle(themePalette.muted.opacity(0.8))
                     }
                     .textCase(nil)
                 }
             }
         }
         .listStyle(.plain)
+        .compatScrollContentBackgroundHidden()
         .compatScrollDismissesKeyboard()
     }
 
@@ -425,6 +445,8 @@ public struct ReadingHistoryView: View {
         let sourceTitle = store.sourceName(for: manga.sourceID)
         let progress = store.progress(for: manga)
         let ratio = progress?.progressRatio ?? item.progressRatio
+        let palette = themePalette
+        let coverRadius = palette.resolvedCoverRadius(defaultRadius: 8)
 
         HStack(alignment: .center, spacing: 12) {
             NavigationLink(destination: MangaDetailView(manga: manga)) {
@@ -442,49 +464,49 @@ public struct ReadingHistoryView: View {
                                     Rectangle()
                                         .fill(Color.black.opacity(0.35))
                                     Rectangle()
-                                        .fill(ratio >= 0.99 ? Color.green : Color.accentColor)
+                                        .fill(ratio >= 0.99 ? Color.green : palette.accent)
                                         .frame(width: geo.size.width * CGFloat(min(max(ratio, 0.04), 1.0)))
                                 }
                             }
                             .frame(height: 3)
                         }
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: coverRadius, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                        RoundedRectangle(cornerRadius: coverRadius, style: .continuous)
+                            .strokeBorder(palette.isArchive ? palette.hairline : Color.primary.opacity(0.08), lineWidth: 0.6)
                     )
-                    .shadow(color: Color.black.opacity(0.10), radius: 4, y: 2)
+                    .shadow(color: Color.black.opacity(palette.isArchive ? 0.03 : 0.10), radius: 4, y: 2)
 
                     VStack(alignment: .leading, spacing: 5) {
                         Text(MangaTitleMetadataParser.parse(title: manga.title, author: manga.displayAuthor).cleanTitle)
                             .font(.system(size: 14.5, weight: .semibold))
-                            .foregroundStyle(.primary)
+                            .foregroundStyle(palette.ink)
                             .lineLimit(2)
 
                         Text(readingSummaryText(item: item, progress: progress))
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(
                                 (progress != nil || item.lastPageIndex != nil)
-                                    ? Color.accentColor
-                                    : Color.secondary
+                                    ? palette.accent
+                                    : palette.muted
                             )
                             .lineLimit(1)
 
                         HStack(spacing: 6) {
                             Text(sourceTitle)
                                 .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(palette.muted)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1.5)
                                 .background(
-                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                        .fill(Color(uiColor: .secondarySystemFill))
+                                    RoundedRectangle(cornerRadius: palette.isArchive ? 3.5 : 5, style: .continuous)
+                                        .fill(palette.surfaceSubtle)
                                 )
 
                             Text(relativeTimeString(for: item.viewedAt))
                                 .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(palette.muted)
                                 .lineLimit(1)
                         }
                     }
@@ -500,10 +522,10 @@ public struct ReadingHistoryView: View {
                 } label: {
                     Image(systemName: saved ? "bookmark.fill" : "bookmark")
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(saved ? .orange : .secondary)
+                        .foregroundColor(saved ? .orange : palette.muted)
                         .frame(width: 32, height: 32)
                         .background(
-                            Circle().fill(saved ? Color.orange.opacity(0.14) : Color(uiColor: .secondarySystemFill))
+                            Circle().fill(saved ? Color.orange.opacity(0.14) : palette.surfaceSubtle)
                         )
                 }
                 .buttonStyle(.plain)
@@ -514,7 +536,7 @@ public struct ReadingHistoryView: View {
                 } label: {
                     ZStack {
                         Circle()
-                            .fill(Color.accentColor.opacity(0.14))
+                            .fill(palette.accentSoft)
                             .frame(width: 32, height: 32)
                         if isLaunching {
                             ProgressView()
@@ -522,7 +544,7 @@ public struct ReadingHistoryView: View {
                         } else {
                             Image(systemName: "play.fill")
                                 .font(.system(size: 11.5, weight: .bold))
-                                .foregroundColor(.accentColor)
+                                .foregroundColor(palette.accent)
                                 .offset(x: 1)
                         }
                     }
@@ -537,15 +559,17 @@ public struct ReadingHistoryView: View {
     // MARK: - Empty States & HUD
 
     private var emptyHistoryView: some View {
-        VStack(spacing: 16) {
+        let palette = themePalette
+        return VStack(spacing: 16) {
             Image(systemName: "clock.arrow.circlepath")
                 .font(.system(size: 50))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.muted)
             Text("还没有浏览足迹")
                 .font(.title3.weight(.semibold))
+                .foregroundStyle(palette.ink)
             Text("在发现页或搜索页打开过的漫画都会自动记录在这里，没收藏也能轻松找回续读。")
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.muted)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 36)
             Button {
@@ -553,10 +577,15 @@ public struct ReadingHistoryView: View {
             } label: {
                 Label("前往在线发现", systemImage: "safari")
                     .font(.headline)
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 10)
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 11)
+                    .foregroundStyle(palette.onAccent)
+                    .background(
+                        RoundedRectangle(cornerRadius: palette.isArchive ? 4.5 : 12, style: .continuous)
+                            .fill(palette.accent)
+                    )
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.plain)
             .padding(.top, 4)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -577,8 +606,8 @@ public struct ReadingHistoryView: View {
                     .font(.subheadline.weight(.semibold))
                     .padding(.horizontal, 16)
                     .padding(.vertical, 7)
-                    .background(Color.accentColor.opacity(0.12), in: Capsule())
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(themePalette.accent)
+                    .themeChipBackground(isSelected: true, subtleSelection: true)
             }
             .buttonStyle(.plain)
         }

@@ -47,12 +47,21 @@ public struct TranslationSettingsView: View {
     }
 
     private var formContent: some View {
-        Form {
+        let activeTheme = AppTheme.current
+        let palette = AppTheme.palette(for: activeTheme)
+        return Form {
             activeEngineStatusSection
+                .themeListRowSurface(activeTheme)
             engineAndLanguageSection
+                .themeListRowSurface(activeTheme)
             aiConfigurationSection
+                .themeListRowSurface(activeTheme)
             behaviorAndCacheSection
+                .themeListRowSurface(activeTheme)
         }
+        .compatScrollContentBackgroundHidden()
+        .background(ArchivePageBackground().environment(\.appVisualTheme, activeTheme))
+        .tint(activeTheme.isArchive ? palette.ink : .accentColor)
         .onAppear {
             manager.refreshDiskCacheCount()
         }
@@ -71,13 +80,14 @@ public struct TranslationSettingsView: View {
     private var activeEngineStatusSection: some View {
         Section {
             HStack(spacing: 12) {
+                let palette = AppTheme.palette(for: AppTheme.current)
                 Image(systemName: manager.config.resolvedEffectiveEngine == .aiLLM ? "sparkles" : "character.bubble.fill")
                     .font(.system(size: 18, weight: .semibold))
-                    .foregroundColor(.white)
+                    .foregroundColor(manager.config.resolvedEffectiveEngine == .aiLLM ? .white : palette.onAccent)
                     .frame(width: 36, height: 36)
                     .background(
-                        manager.config.resolvedEffectiveEngine == .aiLLM ? Color.purple : Color.accentColor,
-                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        manager.config.resolvedEffectiveEngine == .aiLLM ? Color.purple : palette.accent,
+                        in: RoundedRectangle(cornerRadius: palette.isArchive ? 5 : 10, style: .continuous)
                     )
 
                 VStack(alignment: .leading, spacing: 3) {

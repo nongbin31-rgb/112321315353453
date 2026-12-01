@@ -3,8 +3,13 @@ import SwiftUI
 /// 漫画详情与章节列表页
 public struct MangaDetailView: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.appVisualTheme) private var visualTheme
     @ObservedObject private var downloadManager = OfflineDownloadManager.shared
     @ObservedObject private var localLibrary = LocalMangaLibraryManager.shared
+
+    private var themePalette: AppThemePalette {
+        AppTheme.palette(for: visualTheme)
+    }
 
     let manga: Manga
 
@@ -168,11 +173,10 @@ public struct MangaDetailView: View {
 
                 if !currentManga.summary.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("简介")
-                            .font(.headline)
+                        ArchiveSectionRuleHeader(title: "简介", code: "01 / SYNOPSIS")
                         Text(currentManga.summary)
                             .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(themePalette.muted)
                     }
                     .padding(.horizontal, 16)
                 }
@@ -187,7 +191,7 @@ public struct MangaDetailView: View {
             }
             .padding(.vertical, 12)
         }
-        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .background(ArchivePageBackground())
         .navigationTitle("漫画详情")
         .navigationBarTitleDisplayMode(.inline)
         .compatNavigationBarHidden(false)
@@ -243,18 +247,25 @@ public struct MangaDetailView: View {
     }
 
     private var headerSection: some View {
-        HStack(alignment: .top, spacing: 16) {
+        let palette = themePalette
+        return HStack(alignment: .top, spacing: 16) {
             AsyncMangaCoverView(
                 urlString: currentManga.coverURL,
                 headers: currentManga.coverHeaders,
                 cornerRadius: 12
             )
                 .frame(width: 118, height: 168)
-                .shadow(color: .black.opacity(0.14), radius: 8, y: 4)
+                .shadow(color: .black.opacity(palette.isArchive ? 0.06 : 0.14), radius: palette.isArchive ? 4 : 8, y: palette.isArchive ? 2 : 4)
+                .archiveRegistrationCorners(inset: -4)
 
             VStack(alignment: .leading, spacing: 6) {
+                if palette.isArchive {
+                    ArchiveCodeLabel("FILE · \(currentManga.sourceID.uppercased().prefix(10))")
+                }
+
                 Text(currentManga.title)
                     .font(.title3.weight(.bold))
+                    .foregroundStyle(palette.ink)
                     .lineLimit(3)
 
                 let displayAuthor = currentManga.displayAuthor
@@ -339,8 +350,14 @@ public struct MangaDetailView: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
                         .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                        .background(
+                            RoundedRectangle(cornerRadius: palette.isArchive ? 4.5 : 10, style: .continuous)
+                                .fill(chapters.isEmpty ? palette.surfaceSubtle : palette.accent)
+                        )
+                        .foregroundStyle(chapters.isEmpty ? palette.muted : palette.onAccent)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.plain)
                     .disabled(chapters.isEmpty)
 
                     Button {
@@ -354,10 +371,19 @@ public struct MangaDetailView: View {
                         }
                     } label: {
                         Image(systemName: isSaved ? "bookmark.fill" : "bookmark")
-                            .frame(width: 24, height: 22)
+                            .font(.system(size: 15, weight: .semibold))
+                            .frame(width: 38, height: 36)
+                            .foregroundStyle(isSaved ? Color.orange : palette.ink)
+                            .background(
+                                RoundedRectangle(cornerRadius: palette.isArchive ? 4.5 : 10, style: .continuous)
+                                    .fill(isSaved ? Color.orange.opacity(0.14) : palette.surface)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: palette.isArchive ? 4.5 : 10, style: .continuous)
+                                    .strokeBorder(isSaved ? Color.orange.opacity(0.45) : palette.hairline, lineWidth: 0.8)
+                            )
                     }
-                    .buttonStyle(.bordered)
-                    .tint(isSaved ? .orange : .accentColor)
+                    .buttonStyle(.plain)
                 }
             }
         }
@@ -373,22 +399,24 @@ public struct MangaDetailView: View {
     }
 
     private var upscalerBanner: some View {
-        HStack(spacing: 10) {
+        let palette = themePalette
+        return HStack(spacing: 10) {
             ZStack {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.accentColor.opacity(0.12))
+                RoundedRectangle(cornerRadius: palette.isArchive ? 4 : 8, style: .continuous)
+                    .fill(palette.accentSoft)
                     .frame(width: 32, height: 32)
                 Image(systemName: "sparkles")
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(palette.accent)
             }
 
             VStack(alignment: .leading, spacing: 2) {
                 Text("画质超分")
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.muted)
                 Text(store.enableImageUpscaler ? store.upscalerConfig.model.displayName : "原图直出")
                     .font(.subheadline.weight(.medium))
+                    .foregroundStyle(palette.ink)
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
@@ -403,6 +431,7 @@ public struct MangaDetailView: View {
         let currentMode = store.layoutMode(for: currentManga)
         let category = store.detectedCategory(for: currentManga)
         let isCustomized = store.customLayoutMode(for: currentManga) != nil
+        let palette = themePalette
 
         return Menu {
             ForEach(ReaderLayoutMode.allCases) { mode in
@@ -426,8 +455,8 @@ public struct MangaDetailView: View {
         } label: {
             HStack(spacing: 10) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.blue.opacity(0.12))
+                    RoundedRectangle(cornerRadius: palette.isArchive ? 4 : 8, style: .continuous)
+                        .fill(palette.isArchive ? palette.accentSoft : Color.blue.opacity(0.12))
                         .frame(width: 32, height: 32)
                     Image(
                         systemName: currentMode == .verticalWebtoon
@@ -435,21 +464,21 @@ public struct MangaDetailView: View {
                             : (currentMode == .pagedVertical ? "arrow.up.arrow.down" : "book.closed")
                     )
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Color.blue)
+                        .foregroundStyle(palette.isArchive ? palette.ink : Color.blue)
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {
                         Text("阅读排版")
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(palette.muted)
                         if isCustomized {
                             Text("自定")
                                 .font(.system(size: 9, weight: .bold))
                                 .padding(.horizontal, 4)
                                 .padding(.vertical, 1)
-                                .background(Color.accentColor.opacity(0.12), in: Capsule())
-                                .foregroundStyle(Color.accentColor)
+                                .background(palette.accentSoft, in: Capsule())
+                                .foregroundStyle(palette.accent)
                         } else if store.autoDetectMangaLayout {
                             Text(category == .koreanWebtoon ? "韩漫" : (category == .japaneseManga ? "日漫" : "默认"))
                                 .font(.system(size: 9, weight: .bold))
@@ -462,10 +491,11 @@ public struct MangaDetailView: View {
                     HStack(spacing: 2) {
                         Text(currentMode.displayName)
                             .font(.subheadline.weight(.medium))
+                            .foregroundStyle(palette.ink)
                             .lineLimit(1)
                         Image(systemName: "chevron.up.chevron.down")
                             .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(palette.muted)
                     }
                 }
                 Spacer(minLength: 0)
@@ -474,7 +504,7 @@ public struct MangaDetailView: View {
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .insetCardStyle(cornerRadius: 12)
-            .foregroundStyle(Color.primary)
+            .foregroundStyle(palette.ink)
         }
     }
 
@@ -486,10 +516,27 @@ public struct MangaDetailView: View {
             downloadManager.isDownloaded(mangaKey: mangaKey, chapterID: $0.id)
         }
 
+        let palette = themePalette
+
         return VStack(alignment: .leading, spacing: 10) {
+            if palette.isArchive && !isLocalManga {
+                HStack(spacing: 8) {
+                    ArchiveCodeLabel("02 / CONTENTS")
+                    Rectangle()
+                        .fill(palette.hairline)
+                        .frame(height: 0.7)
+                    Rectangle()
+                        .fill(palette.ink)
+                        .frame(width: 3, height: 3)
+                }
+                .padding(.horizontal, 16)
+                .accessibilityHidden(true)
+            }
+
             HStack(spacing: 8) {
                 Text(isLocalManga ? "\(localVolumeCount)册" : "章节列表 (\(chapters.count))")
                     .font(.headline)
+                    .foregroundStyle(palette.ink)
 
                 if !isLocalManga {
                     if isOfflineFallback {
@@ -526,15 +573,10 @@ public struct MangaDetailView: View {
                                 Text(isChapterListDescending ? "倒序" : "正序")
                                     .font(.caption.weight(.semibold))
                             }
-                            .foregroundStyle(isChapterListDescending ? Color.accentColor : Color.secondary)
+                            .foregroundStyle(isChapterListDescending ? palette.accent : palette.muted)
                             .padding(.horizontal, 9)
                             .padding(.vertical, 5)
-                            .background(
-                                isChapterListDescending
-                                    ? Color.accentColor.opacity(0.12)
-                                    : Color(uiColor: .secondarySystemFill),
-                                in: Capsule()
-                            )
+                            .themeChipBackground(isSelected: isChapterListDescending, subtleSelection: true)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(isChapterListDescending ? "当前倒序，点击切换为正序" : "当前正序，点击切换为倒序")
@@ -580,7 +622,7 @@ public struct MangaDetailView: View {
                                     } label: {
                                         Image(systemName: "ellipsis.circle")
                                             .font(.subheadline)
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(palette.muted)
                                     }
                                 }
 
@@ -594,10 +636,10 @@ public struct MangaDetailView: View {
                                 } label: {
                                     Label("缓存全部", systemImage: "arrow.down.circle")
                                         .font(.caption.weight(.semibold))
-                                        .foregroundStyle(Color.accentColor)
+                                        .foregroundStyle(palette.accent)
                                         .padding(.horizontal, 10)
                                         .padding(.vertical, 5)
-                                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+                                        .themeChipBackground(isSelected: true, subtleSelection: true)
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -641,23 +683,26 @@ public struct MangaDetailView: View {
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(chapter.title)
                                             .font(.subheadline.weight(isCurrent ? .semibold : .regular))
-                                            .foregroundStyle(isCurrent ? Color.accentColor : Color.primary)
+                                            .foregroundStyle(isCurrent ? palette.accent : palette.ink)
                                             .lineLimit(2)
                                             .multilineTextAlignment(.leading)
                                         if !chapter.updatedAt.isEmpty {
                                             Text(chapter.updatedAt)
                                                 .font(.caption2)
-                                                .foregroundStyle(.secondary)
+                                                .foregroundStyle(palette.muted)
                                         }
                                     }
                                     Spacer(minLength: 6)
                                     if isCurrent {
                                         Text("上次读到")
                                             .font(.caption2.weight(.medium))
-                                            .foregroundStyle(Color.accentColor)
+                                            .foregroundStyle(palette.accent)
                                             .padding(.horizontal, 8)
                                             .padding(.vertical, 3)
-                                            .background(Color.accentColor.opacity(0.12), in: Capsule())
+                                            .background(
+                                                RoundedRectangle(cornerRadius: palette.chipRadius, style: .continuous)
+                                                    .fill(palette.accentSoft)
+                                            )
                                     }
                                 }
                                 .contentShape(Rectangle())
@@ -1029,12 +1074,13 @@ public struct MangaDetailView: View {
 
     @ViewBuilder
     private func mangaTagBadge(_ tag: String) -> some View {
+        let palette = themePalette
         Text(tag)
             .font(.caption2)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(palette.muted)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
-            .background(Color(.tertiarySystemFill), in: Capsule())
+            .themeChipBackground(isSelected: false)
     }
 }
 
@@ -1047,32 +1093,10 @@ private struct ReaderLaunchPayload: Identifiable {
 }
 
 private struct InsetCardModifier: ViewModifier {
-    @Environment(\.colorScheme) private var colorScheme
     var cornerRadius: CGFloat = 12
 
     func body(content: Content) -> some View {
-        content
-            .background(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(Color(uiColor: .secondarySystemGroupedBackground))
-                    .shadow(
-                        color: colorScheme == .dark
-                            ? Color.black.opacity(0.35)
-                            : Color.black.opacity(0.045),
-                        radius: colorScheme == .dark ? 3 : 5,
-                        x: 0,
-                        y: colorScheme == .dark ? 1.5 : 2
-                    )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .stroke(
-                        colorScheme == .dark
-                            ? Color.white.opacity(0.08)
-                            : Color.black.opacity(0.05),
-                        lineWidth: 0.8
-                    )
-            )
+        content.themeCardPanel(defaultCornerRadius: cornerRadius)
     }
 }
 

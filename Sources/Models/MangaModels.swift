@@ -1537,6 +1537,39 @@ public enum ReaderPreloadMode: String, Codable, CaseIterable, Identifiable, Send
     }
 }
 
+/// 软件视觉主题风格（纸墨档案默认主题 / iOS 系统原生）
+public enum AppVisualTheme: String, Codable, CaseIterable, Identifiable, Sendable {
+    case archive = "archive"
+    case classic = "classic"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .archive: return "纸墨档案"
+        case .classic: return "系统原生"
+        }
+    }
+
+    public var codeLabel: String {
+        switch self {
+        case .archive: return "ARCHIVE / INK & PAPER"
+        case .classic: return "SYSTEM / APPLE HIG"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .archive: return "暖米纸底 · 0.7pt 发丝细线 · 印前网格与墨黑主色"
+        case .classic: return "iOS 原生系统灰阶 · 柔和圆角投影与系统蓝强调色"
+        }
+    }
+
+    public var isArchive: Bool {
+        self == .archive
+    }
+}
+
 /// 软件全局外观主题偏好（跟随系统 / 浅色 / 深色）
 public enum AppColorSchemePreference: String, Codable, CaseIterable, Identifiable, Sendable {
     case followSystem = "follow_system"

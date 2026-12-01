@@ -21,11 +21,13 @@ public struct SettingsView: View {
     public var body: some View {
         if embeddedInNavigation {
             settingsFormContent
+                .environment(\.appVisualTheme, store.appVisualTheme)
                 .navigationBarTitleDisplayMode(.inline)
                 .compatNavigationBarHidden(false)
         } else {
             CompatNavigationContainer {
                 settingsFormContent
+                    .environment(\.appVisualTheme, store.appVisualTheme)
             }
         }
     }
@@ -38,12 +40,37 @@ public struct SettingsView: View {
                             .resizable()
                             .scaledToFit()
                             .frame(width: 64, height: 64)
-                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            .shadow(color: .black.opacity(0.12), radius: 6, x: 0, y: 3)
+                            .clipShape(
+                                RoundedRectangle(
+                                    cornerRadius: store.appVisualTheme.isArchive ? 6 : 14,
+                                    style: .continuous
+                                )
+                            )
+                            .overlay(
+                                RoundedRectangle(
+                                    cornerRadius: store.appVisualTheme.isArchive ? 6 : 14,
+                                    style: .continuous
+                                )
+                                .strokeBorder(
+                                    store.appVisualTheme.isArchive
+                                        ? AppTheme.palette(for: .archive).hairline
+                                        : Color.clear,
+                                    lineWidth: 0.75
+                                )
+                            )
+                            .shadow(
+                                color: .black.opacity(store.appVisualTheme.isArchive ? 0.04 : 0.12),
+                                radius: 6,
+                                x: 0,
+                                y: 3
+                            )
 
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("FirstLove")
-                                .font(.headline.weight(.bold))
+                            HStack(spacing: 6) {
+                                Text("FirstLove")
+                                    .font(.headline.weight(.bold))
+                                ArchiveCodeLabel("ARCHIVE ED.")
+                            }
                             Text("版本 1.0.0 · 双核 AI 超分引擎")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
@@ -51,19 +78,38 @@ public struct SettingsView: View {
                     }
                     .padding(.vertical, 4)
                 }
+                .themeListRowSurface(store.appVisualTheme)
 
                 Section {
-                    Picker("软件外观", selection: $store.appColorScheme) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("主题风格")
+                                .font(.subheadline.weight(.medium))
+                            Spacer()
+                            ArchiveCodeLabel(store.appVisualTheme.codeLabel)
+                        }
+
+                        HStack(spacing: 10) {
+                            ForEach(AppVisualTheme.allCases) { themeOption in
+                                visualThemeOptionCard(themeOption)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 4)
+
+                    Picker("明暗模式", selection: $store.appColorScheme) {
                         ForEach(AppColorSchemePreference.allCases) { mode in
                             Text(mode.shortName).tag(mode)
                         }
                     }
                     .pickerStyle(.segmented)
                 } header: {
-                    Text("外观与主题")
+                    ArchiveSectionRuleHeader(title: "外观与主题", code: "00 / APPEARANCE")
+                        .textCase(nil)
                 } footer: {
-                    Text("可全局指定软件使用浅色、深色或跟随系统自动切换；阅读器内纸张背景仍可独立调节。")
+                    Text("默认启用「纸墨档案」主题（暖米纸底、0.7pt 发丝细框与印前几何底纹），也可随时切换回 iOS 系统原生蓝白外观；阅读器内纸张背景仍可独立调节。")
                 }
+                .themeListRowSurface(store.appVisualTheme)
 
                 Section {
                     NavigationLink {
@@ -78,10 +124,12 @@ public struct SettingsView: View {
                         }
                     }
                 } header: {
-                    Text("在线图源")
+                    ArchiveSectionRuleHeader(title: "在线图源", code: "01 / SOURCES")
+                        .textCase(nil)
                 } footer: {
                     Text("配置启用的漫画图源、重置优选镜像节点缓存或添加自定义 JSON 在线源。")
                 }
+                .themeListRowSurface(store.appVisualTheme)
 
                 Section {
                     NavigationLink {
@@ -97,10 +145,12 @@ public struct SettingsView: View {
                         }
                     }
                 } header: {
-                    Text("生肉翻译")
+                    ArchiveSectionRuleHeader(title: "生肉翻译", code: "02 / TRANSLATION")
+                        .textCase(nil)
                 } footer: {
                     Text("支持免费离线翻译（iOS 18+）、免 Key 在线翻译，以及 Gemini / 智谱 / DeepSeek 等 AI 大模型语境意译。")
                 }
+                .themeListRowSurface(store.appVisualTheme)
 
                 Section {
                     Toggle("启用 AI 画质增强（会有额外功耗）", isOn: $store.enableImageUpscaler)
@@ -146,7 +196,8 @@ public struct SettingsView: View {
                         Toggle("解除超分尺寸限制（慎用）", isOn: $store.upscalerConfig.bypassSizeLimit)
                     }
                 } header: {
-                    Text("画质增强 - 全局配置")
+                    ArchiveSectionRuleHeader(title: "画质增强 - 全局配置", code: "03 / UPSCALER")
+                        .textCase(nil)
                 } footer: {
                     if store.upscalerConfig.bypassSizeLimit {
                         Text("已解除 4800 万输出像素限制，极端巨图或 4x 模式可能导致内存飙升或闪退；Anime4K 超长条漫已支持自动分条无缝拼接。")
@@ -154,8 +205,9 @@ public struct SettingsView: View {
                         Text("默认采用 4800 万输出像素智能保护（等价 2x 12M 输入 / 4x 3M 输入）；Anime4K 超长单边自动分条拼接，可按宽度自动跳过高清原图。")
                     }
                 }
+                .themeListRowSurface(store.appVisualTheme)
 
-                Section("浏览与视图排布") {
+                Section {
                     Picker("发现页默认浏览模式", selection: $store.discoverPaginationMode) {
                         ForEach(DiscoverPaginationMode.allCases) { mode in
                             Label(mode.displayName, systemImage: mode.iconName).tag(mode)
@@ -180,7 +232,11 @@ public struct SettingsView: View {
                             Label(order.displayName, systemImage: order.iconName).tag(order)
                         }
                     }
+                } header: {
+                    ArchiveSectionRuleHeader(title: "浏览与视图排布", code: "04 / COLLECTION")
+                        .textCase(nil)
                 }
+                .themeListRowSurface(store.appVisualTheme)
 
                 Section {
                     Toggle("智能排版 (韩漫条漫 / 日漫翻页)", isOn: $store.autoDetectMangaLayout)
@@ -199,7 +255,7 @@ public struct SettingsView: View {
                                 Spacer()
                                 Text(store.webtoonPageSpacing == 0 ? "0 pt（无缝）" : "\(store.webtoonPageSpacing) pt")
                                     .font(.caption.weight(.semibold).monospacedDigit())
-                                    .foregroundStyle(store.webtoonPageSpacing == 0 ? Color.secondary : Color.accentColor)
+                                    .foregroundStyle(store.webtoonPageSpacing == 0 ? Color.secondary : AppTheme.palette(for: store.appVisualTheme).accent)
                                 if store.webtoonPageSpacing > 0 {
                                     Button {
                                         withAnimation(.easeInOut(duration: 0.18)) {
@@ -209,12 +265,13 @@ public struct SettingsView: View {
                                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                         #endif
                                     } label: {
+                                        let palette = AppTheme.palette(for: store.appVisualTheme)
                                         Text("归零")
                                             .font(.caption.weight(.semibold))
                                             .padding(.horizontal, 9)
                                             .padding(.vertical, 4)
-                                            .background(Color.accentColor.opacity(0.14), in: Capsule())
-                                            .foregroundStyle(Color.accentColor)
+                                            .background(palette.accentSoft, in: Capsule())
+                                            .foregroundStyle(palette.accent)
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -256,7 +313,8 @@ public struct SettingsView: View {
                     Toggle("翻页音效与轻触震动", isOn: $store.pageTurnSoundEnabled)
                     Toggle("仿真卷页书脊立体中缝阴影", isOn: $store.showSpineShadowInCurl)
                 } header: {
-                    Text("阅读排版与翻页特效")
+                    ArchiveSectionRuleHeader(title: "阅读排版与翻页特效", code: "05 / READING")
+                        .textCase(nil)
                 } footer: {
                     if store.autoDetectMangaLayout {
                         Text("已开启智能排版：遇到韩漫/Webtoon 自动切换为长图无限滚动（条漫），遇到日漫自动切换为从右向左日漫翻页；亦可在阅读器中为每部漫画单独指定。")
@@ -264,8 +322,9 @@ public struct SettingsView: View {
                         Text("已关闭智能排版：所有漫画统一采用上方指定的默认排版方式。")
                     }
                 }
+                .themeListRowSurface(store.appVisualTheme)
 
-                Section("阅读背景与拟真纸质") {
+                Section {
                     Picker("默认背景模式", selection: $store.preferredReaderBackground) {
                         ForEach(ReaderBackground.allCases) { mode in
                             Label(mode.title, systemImage: mode.systemIcon).tag(mode)
@@ -342,7 +401,11 @@ public struct SettingsView: View {
 
                     Toggle("书脊中缝立体阴影", isOn: $store.showSpineShadowInCurl)
                     Toggle("书脊中缝细分割线", isOn: $store.showSpineDividingLine)
+                } header: {
+                    ArchiveSectionRuleHeader(title: "阅读背景与拟真纸质", code: "06 / PAPER")
+                        .textCase(nil)
                 }
+                .themeListRowSurface(store.appVisualTheme)
 
                 Section {
                     Picker("页面预载入策略", selection: $store.readerPreloadMode) {
@@ -356,7 +419,8 @@ public struct SettingsView: View {
                         Toggle("章末自动预载下一话", isOn: $store.preloadNextChapter)
                     }
                 } header: {
-                    Text("阅读预载入与性能")
+                    ArchiveSectionRuleHeader(title: "阅读预载入与性能", code: "07 / PRELOAD")
+                        .textCase(nil)
                 } footer: {
                     if store.readerPreloadMode.isEnabled {
                         Text("顺读方向自动预下载临近页面以消除翻页等待；启用 AI 画质增强时会在当前页渲染完成后静默预热下一页。低电量、机身过热或内存紧张时将自动暂停后台超分预热。")
@@ -364,6 +428,7 @@ public struct SettingsView: View {
                         Text("已关闭预载入：仅在翻到对应页时才发起下载与超分，最省流量与电量。")
                     }
                 }
+                .themeListRowSurface(store.appVisualTheme)
 
                 Section {
                     NavigationLink {
@@ -411,7 +476,7 @@ public struct SettingsView: View {
                             if downloadManager.totalActiveDownloadCount > 0 {
                                 Text("下载中 \(downloadManager.totalActiveDownloadCount)")
                                     .font(.caption)
-                                    .foregroundStyle(Color.accentColor)
+                                    .foregroundStyle(AppTheme.palette(for: store.appVisualTheme).accent)
                             } else if downloadManager.totalDownloadedChapterCount > 0 {
                                 Text("\(downloadManager.totalDownloadedChapterCount) 话 · \(offlineSizeText)")
                                     .font(.caption.monospacedDigit())
@@ -437,11 +502,15 @@ public struct SettingsView: View {
                         Text("清理临时图片与超分管线缓存")
                     }
                 } header: {
-                    Text("存储与显存缓存")
+                    ArchiveSectionRuleHeader(title: "存储与显存缓存", code: "08 / STORAGE")
+                        .textCase(nil)
                 } footer: {
                     Text("离线缓存漫画独立存储在永久目录中，清理临时浏览缓存不会影响已下载的离线章节。")
                 }
+                .themeListRowSurface(store.appVisualTheme)
             }
+            .compatScrollContentBackgroundHidden()
+            .background(ArchivePageBackground())
             .navigationTitle("设置")
             .task {
                 await refreshCacheSize()
@@ -462,6 +531,91 @@ public struct SettingsView: View {
             } message: {
                 Text("将清空在线浏览产生的临时图片缓存与近期 2x 高清超分位图，不会删除已离线下载的漫画章节。")
             }
+    }
+
+    @ViewBuilder
+    private func visualThemeOptionCard(_ option: AppVisualTheme) -> some View {
+        let isSelected = store.appVisualTheme == option
+        let activePalette = AppTheme.palette(for: store.appVisualTheme)
+        let radius: CGFloat = store.appVisualTheme.isArchive ? 4.5 : 10
+
+        Button {
+            guard store.appVisualTheme != option else { return }
+            withAnimation(.easeInOut(duration: 0.2)) {
+                store.appVisualTheme = option
+            }
+            #if canImport(UIKit)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            #endif
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                // 迷你主题材质色样条
+                HStack(spacing: 4) {
+                    if option.isArchive {
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(Color(red: 0.957, green: 0.953, blue: 0.937))
+                            .frame(width: 18, height: 18)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 2)
+                                    .strokeBorder(Color(red: 0.847, green: 0.859, blue: 0.835), lineWidth: 0.8)
+                            )
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(Color(red: 0.992, green: 0.988, blue: 0.980))
+                            .frame(width: 18, height: 18)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 2)
+                                    .strokeBorder(Color(red: 0.847, green: 0.859, blue: 0.835), lineWidth: 0.8)
+                            )
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(Color(red: 0.094, green: 0.094, blue: 0.094))
+                            .frame(width: 18, height: 18)
+                    } else {
+                        Circle()
+                            .fill(Color(uiColor: .systemGroupedBackground))
+                            .frame(width: 18, height: 18)
+                            .overlay(Circle().strokeBorder(Color.gray.opacity(0.25), lineWidth: 0.6))
+                        Circle()
+                            .fill(Color(uiColor: .secondarySystemGroupedBackground))
+                            .frame(width: 18, height: 18)
+                            .overlay(Circle().strokeBorder(Color.gray.opacity(0.25), lineWidth: 0.6))
+                        Circle()
+                            .fill(Color.blue)
+                            .frame(width: 18, height: 18)
+                    }
+
+                    Spacer()
+
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(isSelected ? activePalette.accent : activePalette.muted.opacity(0.5))
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(option.displayName)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(activePalette.ink)
+                    Text(option.isArchive ? "暖米灰底 · 细框墨色" : "圆角投影 · 系统蓝色")
+                        .font(.caption2)
+                        .foregroundStyle(activePalette.muted)
+                        .lineLimit(1)
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .fill(isSelected ? activePalette.accentSoft : activePalette.surfaceSubtle.opacity(0.55))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(
+                        isSelected ? activePalette.accent : activePalette.hairline,
+                        lineWidth: isSelected ? 1.2 : 0.75
+                    )
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private func refreshCacheSize() async {

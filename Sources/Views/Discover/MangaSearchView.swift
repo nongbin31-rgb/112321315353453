@@ -8,6 +8,11 @@ import UIKit
 /// 搜索历史持久化、热门标签推荐、漫画编号直达。
 public struct MangaSearchView: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.appVisualTheme) private var visualTheme
+
+    private var themePalette: AppThemePalette {
+        AppTheme.palette(for: visualTheme)
+    }
 
     public let initialQuery: String
     public let initialSourceID: String?
@@ -164,6 +169,7 @@ public struct MangaSearchView: View {
                     singleSourceResultsContent(scrollProxy: scrollProxy)
                 }
             }
+            .background(ArchivePageBackground())
             .navigationTitle("搜索漫画")
             .navigationBarTitleDisplayMode(.inline)
             .compatNavigationBarHidden(false)
@@ -179,9 +185,10 @@ public struct MangaSearchView: View {
                                 Text("P.\(currentPage)")
                                     .font(.caption.weight(.bold))
                             }
+                            .foregroundStyle(themePalette.ink)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
-                            .background(Color(.secondarySystemFill), in: Capsule())
+                            .themeChipBackground(isSelected: false)
                         }
                         .buttonStyle(.plain)
                     }
@@ -219,11 +226,13 @@ public struct MangaSearchView: View {
     // MARK: - Top Search Input Bar
 
     private func searchInputBar(scrollProxy: ScrollViewProxy) -> some View {
-        HStack(spacing: 10) {
+        let palette = themePalette
+        let isEmptyQuery = queryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return HStack(spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.muted)
 
                 TextField(searchPlaceholder, text: $queryText)
                     .textInputAutocapitalization(.never)
@@ -240,7 +249,7 @@ public struct MangaSearchView: View {
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(palette.muted)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("清除搜索词")
@@ -248,7 +257,7 @@ public struct MangaSearchView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
-            .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .themeSearchBarContainer()
 
             Button {
                 submitSearch(queryText, scrollProxy: scrollProxy)
@@ -258,19 +267,20 @@ public struct MangaSearchView: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9)
                     .background(
-                        queryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            ? Color(.tertiarySystemFill)
-                            : Color.accentColor,
-                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        RoundedRectangle(cornerRadius: palette.searchRadius, style: .continuous)
+                            .fill(isEmptyQuery ? palette.surfaceSubtle : palette.accent)
                     )
-                    .foregroundStyle(
-                        queryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            ? Color.secondary
-                            : Color.white
+                    .overlay(
+                        RoundedRectangle(cornerRadius: palette.searchRadius, style: .continuous)
+                            .strokeBorder(
+                                isEmptyQuery && palette.isArchive ? palette.hairline : Color.clear,
+                                lineWidth: 0.75
+                            )
                     )
+                    .foregroundStyle(isEmptyQuery ? palette.muted : palette.onAccent)
             }
             .buttonStyle(.plain)
-            .disabled(queryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(isEmptyQuery)
         }
         .padding(.horizontal, 16)
         .padding(.top, 8)
@@ -333,7 +343,8 @@ public struct MangaSearchView: View {
         isSelected: Bool,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
+        let palette = themePalette
+        return Button(action: action) {
             HStack(spacing: 4) {
                 if let icon {
                     Image(systemName: icon)
@@ -344,11 +355,8 @@ public struct MangaSearchView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
-            .background(
-                isSelected ? Color.accentColor : Color(.secondarySystemFill),
-                in: Capsule()
-            )
-            .foregroundStyle(isSelected ? Color.white : Color.primary)
+            .foregroundStyle(isSelected ? palette.onAccent : palette.ink)
+            .themeChipBackground(isSelected: isSelected)
         }
         .buttonStyle(.plain)
     }
@@ -409,7 +417,7 @@ public struct MangaSearchView: View {
                                 .padding(.leading, 12)
                                 .padding(.trailing, 8)
                                 .padding(.vertical, 6)
-                                .background(Color(.secondarySystemFill), in: Capsule())
+                                .themeChipBackground(isSelected: false)
                             }
                         }
                     }
@@ -429,8 +437,8 @@ public struct MangaSearchView: View {
                                         .lineLimit(1)
                                         .padding(.horizontal, 12)
                                         .padding(.vertical, 6)
-                                        .background(Color.accentColor.opacity(0.11), in: Capsule())
-                                        .foregroundStyle(Color.accentColor)
+                                        .foregroundStyle(themePalette.accent)
+                                        .themeChipBackground(isSelected: true, subtleSelection: true)
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -450,7 +458,7 @@ public struct MangaSearchView: View {
         VStack(alignment: .leading, spacing: 8) {
             Label("搜索技巧", systemImage: "lightbulb")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(themePalette.muted)
 
             VStack(alignment: .leading, spacing: 5) {
                 tipRow("支持按漫画标题、作者名或题材标签关键词搜索。")
@@ -470,7 +478,7 @@ public struct MangaSearchView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .themeCardPanel(defaultCornerRadius: 14)
     }
 
     private func tipRow(_ text: String) -> some View {
@@ -1035,12 +1043,8 @@ public struct MangaSearchView: View {
                     }
                     .padding(.horizontal, 18)
                     .padding(.vertical, 9)
-                    .background(Color.accentColor.opacity(0.12), in: Capsule())
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1)
-                    )
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(themePalette.accent)
+                    .themeChipBackground(isSelected: true, subtleSelection: true)
                 }
                 .buttonStyle(.plain)
 
@@ -1058,11 +1062,9 @@ public struct MangaSearchView: View {
                     .font(.subheadline.weight(.semibold))
                     .padding(.horizontal, 16)
                     .padding(.vertical, 9)
-                    .background(
-                        canLoadMore ? Color.accentColor : Color(.tertiarySystemFill).opacity(0.4),
-                        in: Capsule()
-                    )
-                    .foregroundStyle(canLoadMore ? Color.white : Color.secondary.opacity(0.4))
+                    .foregroundStyle(canLoadMore ? themePalette.onAccent : themePalette.muted.opacity(0.45))
+                    .themeChipBackground(isSelected: canLoadMore)
+                    .opacity(canLoadMore ? 1.0 : 0.55)
                 }
                 .buttonStyle(.plain)
                 .disabled(!canLoadMore || isLoadingSingle || isLoadingMoreSingle)
@@ -1073,12 +1075,12 @@ public struct MangaSearchView: View {
                     .font(.caption2.weight(.medium))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 4))
+                    .background(themePalette.surfaceSubtle, in: RoundedRectangle(cornerRadius: 4))
 
                 if !activeSourcePageSizeDescription.isEmpty {
                     Text(activeSourcePageSizeDescription)
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(themePalette.muted)
                 }
 
                 Spacer()
@@ -1094,7 +1096,7 @@ public struct MangaSearchView: View {
                         Text("回顶部")
                     }
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(themePalette.accent)
                 }
                 .buttonStyle(.plain)
             }
@@ -1104,14 +1106,15 @@ public struct MangaSearchView: View {
     }
 
     private func jumpPageSheet(scrollProxy: ScrollViewProxy) -> some View {
-        CompatNavigationContainer {
+        let palette = themePalette
+        return CompatNavigationContainer {
             VStack(spacing: 24) {
                 VStack(spacing: 6) {
                     Text("搜索结果跳页")
                         .font(.title3.weight(.bold))
                     Text("「\(submittedQuery)」· 第 \(currentPage) 页 · \(activeSingleSource?.name ?? "")")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.muted)
                         .lineLimit(1)
                 }
                 .padding(.top, 10)
@@ -1125,24 +1128,24 @@ public struct MangaSearchView: View {
                     } label: {
                         Image(systemName: "minus.circle.fill")
                             .font(.system(size: 32))
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(palette.accent)
                     }
                     .buttonStyle(.plain)
 
                     HStack {
                         Text("第")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(palette.muted)
                         TextField("页码", text: $jumpTargetPageInput)
                             .keyboardType(.numberPad)
                             .multilineTextAlignment(.center)
                             .font(.title2.weight(.bold).monospacedDigit())
                             .frame(width: 80)
                         Text("页")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(palette.muted)
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                    .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 12))
+                    .themeCardPanel(defaultCornerRadius: 12)
 
                     Button {
                         let num = Int(jumpTargetPageInput) ?? currentPage
@@ -1151,7 +1154,7 @@ public struct MangaSearchView: View {
                     } label: {
                         Image(systemName: "plus.circle.fill")
                             .font(.system(size: 32))
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(palette.accent)
                     }
                     .buttonStyle(.plain)
                 }
@@ -1176,8 +1179,11 @@ public struct MangaSearchView: View {
                             .font(.headline)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 14)
-                            .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 14))
-                            .foregroundStyle(.white)
+                            .background(
+                                RoundedRectangle(cornerRadius: palette.isArchive ? 4.5 : 14, style: .continuous)
+                                    .fill(palette.accent)
+                            )
+                            .foregroundStyle(palette.onAccent)
                     }
                     .buttonStyle(.plain)
 
@@ -1185,11 +1191,13 @@ public struct MangaSearchView: View {
                         showingJumpSheet = false
                     }
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.muted)
                 }
                 .padding(.horizontal, 20)
                 .padding(.bottom, 16)
             }
+            .background(ArchivePageBackground(showHeaderDiagram: false))
+            .environment(\.appVisualTheme, visualTheme)
             .compatPresentationDetentsHeight(340)
             .compatPresentationDragIndicatorVisible()
         }
