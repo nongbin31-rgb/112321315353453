@@ -732,27 +732,54 @@ public final class FlagshipUpscalerModelStore: ObservableObject {
             throw FlagshipModelStoreError.invalidArchive("压缩包为空")
         }
 
-        let canonicalDest = destinationDir.standardizedFileURL.path
+        // 统一解析符号链接（避免 iOS 下 /var 与 /private/var 前缀不一致导致误跳过所有条目）
+        let baseDir = destinationDir.resolvingSymlinksInPath().standardizedFileURL
+        var extractedCount = 0
+
         for entry in entries {
             let normalized = entry.path.replacingOccurrences(of: "\\", with: "/")
-            if normalized.isEmpty || normalized.hasPrefix("/") || normalized.contains("..") {
+            let rawComponents = normalized.split(separator: "/").map(String.init)
+            guard !rawComponents.isEmpty else { continue }
+            // 严格防路径穿越并忽略 macOS 元数据目录
+            if rawComponents.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." || $0 == "__MACOSX" }) {
                 continue
             }
-            let targetURL = destinationDir.appendingPathComponent(normalized).standardizedFileURL
-            guard targetURL.path.hasPrefix(canonicalDest) else { continue }
+            if let last = rawComponents.last, last.hasPrefix("._") {
+                continue
+            }
+
+            let targetURL = rawComponents.reduce(baseDir) { partial, segment in
+                partial.appendingPathComponent(segment)
+            }
             try fm.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             let data = try LocalZipArchiveReader.extractData(at: zipURL, entry: entry)
             try data.write(to: targetURL, options: .atomic)
+            extractedCount += 1
+        }
+
+        guard extractedCount > 0 else {
+            throw FlagshipModelStoreError.invalidArchive("压缩包内无有效模型文件")
         }
     }
 
     private nonisolated static func findModelBundle(in dir: URL, suffix: String) -> URL? {
         let fm = FileManager.default
-        if dir.lastPathComponent.lowercased().hasSuffix(suffix) {
-            return dir
+        let resolvedDir = dir.resolvingSymlinksInPath().standardizedFileURL
+        if resolvedDir.lastPathComponent.lowercased().hasSuffix(suffix) {
+            return resolvedDir
+        }
+        // 优先检查直接子目录（标准 .mlmodelc.zip 顶层即目标模型目录）
+        if let children = try? fm.contentsOfDirectory(
+            at: resolvedDir,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            if let direct = children.first(where: { $0.lastPathComponent.lowercased().hasSuffix(suffix) }) {
+                return direct
+            }
         }
         guard let enumerator = fm.enumerator(
-            at: dir,
+            at: resolvedDir,
             includingPropertiesForKeys: [.isDirectoryKey],
             options: [.skipsHiddenFiles]
         ) else {
