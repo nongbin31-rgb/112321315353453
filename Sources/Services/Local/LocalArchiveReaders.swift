@@ -42,7 +42,7 @@ public enum LocalZipArchiveReader {
             case .unsupportedCompression(let method):
                 return "不支持的 ZIP 压缩算法（method=\(method)）"
             case .decompressionFailed:
-                return "ZIP 页面解压失败"
+                return "ZIP 文件解压失败"
             case .entryNotFound:
                 return "压缩包中未找到目标图片页"
             }
@@ -204,23 +204,14 @@ public enum LocalZipArchiveReader {
         return entries
     }
 
-    /// 随机寻址读取并解压单个图片条目数据
+    /// 随机寻址读取并解压单个条目数据到内存（适合图片/轻量文本）
     public static func extractData(at url: URL, entry: LocalZipImageEntry) throws -> Data {
         guard let handle = try? FileHandle(forReadingFrom: url) else {
             throw ZipError.cannotOpenFile
         }
         defer { try? handle.close() }
 
-        try seek(handle, to: entry.localHeaderOffset)
-        let localHeader = try readBytes(handle, count: 30)
-        guard localHeader.count == 30, readUInt32(localHeader, at: 0) == 0x04034b50 else {
-            throw ZipError.invalidArchive
-        }
-
-        let localNameLen = UInt64(readUInt16(localHeader, at: 26))
-        let localExtraLen = UInt64(readUInt16(localHeader, at: 28))
-        let dataOffset = entry.localHeaderOffset + 30 + localNameLen + localExtraLen
-
+        let dataOffset = try locateEntryDataOffset(handle: handle, entry: entry)
         try seek(handle, to: dataOffset)
         let compressedData = try readBytes(handle, count: Int(entry.compressedSize))
 
@@ -234,45 +225,203 @@ public enum LocalZipArchiveReader {
         }
     }
 
-    // MARK: - Raw Deflate Decompression (Apple Compression)
+    /// 流式寻址解压单个条目并直接写入目标磁盘文件（低内存峰值，无 80MB 上限，适合数十至数百 MB 模型权重）
+    public static func extractEntry(at url: URL, entry: LocalZipImageEntry, to destinationURL: URL) throws {
+        guard let inHandle = try? FileHandle(forReadingFrom: url) else {
+            throw ZipError.cannotOpenFile
+        }
+        defer { try? inHandle.close() }
+
+        let dataOffset = try locateEntryDataOffset(handle: inHandle, entry: entry)
+        try seek(inHandle, to: dataOffset)
+
+        let fm = FileManager.default
+        if fm.fileExists(atPath: destinationURL.path) {
+            try fm.removeItem(at: destinationURL)
+        }
+        guard fm.createFile(atPath: destinationURL.path, contents: nil),
+              let outHandle = try? FileHandle(forWritingTo: destinationURL) else {
+            throw ZipError.cannotOpenFile
+        }
+        var didSucceed = false
+        defer {
+            try? outHandle.close()
+            if !didSucceed {
+                try? fm.removeItem(at: destinationURL)
+            }
+        }
+
+        let chunkSize = 256 * 1024
+
+        switch entry.compressionMethod {
+        case 0:
+            var remaining = entry.compressedSize
+            while remaining > 0 {
+                let toRead = Int(min(remaining, UInt64(chunkSize)))
+                let chunk = try readBytes(inHandle, count: toRead)
+                guard !chunk.isEmpty else {
+                    throw ZipError.invalidArchive
+                }
+                try outHandle.write(contentsOf: chunk)
+                remaining -= UInt64(chunk.count)
+            }
+            didSucceed = true
+
+        case 8:
+            guard entry.compressedSize > 0 else {
+                didSucceed = true
+                return
+            }
+
+            let streamPtr = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
+            defer { streamPtr.deallocate() }
+            guard compression_stream_init(streamPtr, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB) != COMPRESSION_STATUS_ERROR else {
+                throw ZipError.decompressionFailed
+            }
+            defer { compression_stream_destroy(streamPtr) }
+
+            let dstBuffer = UnsafeMutablePointer<UInt8>.allocate(capacity: chunkSize)
+            defer { dstBuffer.deallocate() }
+
+            var remaining = entry.compressedSize
+            var totalWritten: UInt64 = 0
+            var isFinished = false
+
+            while !isFinished {
+                let chunk: Data
+                if remaining > 0 {
+                    let toRead = Int(min(remaining, UInt64(chunkSize)))
+                    chunk = try readBytes(inHandle, count: toRead)
+                    guard !chunk.isEmpty else {
+                        throw ZipError.invalidArchive
+                    }
+                    remaining -= UInt64(chunk.count)
+                } else {
+                    chunk = Data()
+                }
+
+                let flags: Int32 = (remaining == 0) ? Int32(COMPRESSION_STREAM_FINALIZE.rawValue) : 0
+
+                try chunk.withUnsafeBytes { rawBuf in
+                    let srcBase = rawBuf.bindMemory(to: UInt8.self).baseAddress ?? UnsafePointer(dstBuffer)
+                    streamPtr.pointee.src_ptr = srcBase
+                    streamPtr.pointee.src_size = chunk.count
+
+                    while true {
+                        streamPtr.pointee.dst_ptr = dstBuffer
+                        streamPtr.pointee.dst_size = chunkSize
+
+                        let status = compression_stream_process(streamPtr, flags)
+                        let produced = chunkSize - streamPtr.pointee.dst_size
+                        if produced > 0 {
+                            let outData = Data(bytes: dstBuffer, count: produced)
+                            try outHandle.write(contentsOf: outData)
+                            totalWritten += UInt64(produced)
+                        }
+
+                        switch status {
+                        case COMPRESSION_STATUS_END:
+                            isFinished = true
+                            return
+                        case COMPRESSION_STATUS_OK:
+                            if streamPtr.pointee.dst_size == 0 {
+                                continue
+                            }
+                            if streamPtr.pointee.src_size == 0 {
+                                if remaining > 0 {
+                                    return
+                                }
+                                if totalWritten == entry.uncompressedSize {
+                                    isFinished = true
+                                    return
+                                }
+                                throw ZipError.decompressionFailed
+                            }
+                        default:
+                            throw ZipError.decompressionFailed
+                        }
+                    }
+                }
+            }
+            didSucceed = true
+
+        default:
+            throw ZipError.unsupportedCompression(entry.compressionMethod)
+        }
+    }
+
+    private static func locateEntryDataOffset(handle: FileHandle, entry: LocalZipImageEntry) throws -> UInt64 {
+        try seek(handle, to: entry.localHeaderOffset)
+        let localHeader = try readBytes(handle, count: 30)
+        guard localHeader.count == 30, readUInt32(localHeader, at: 0) == 0x04034b50 else {
+            throw ZipError.invalidArchive
+        }
+
+        let localNameLen = UInt64(readUInt16(localHeader, at: 26))
+        let localExtraLen = UInt64(readUInt16(localHeader, at: 28))
+        return entry.localHeaderOffset + 30 + localNameLen + localExtraLen
+    }
+
+    // MARK: - Raw Deflate Decompression (Apple Compression Stream)
 
     private static func inflateRawDeflate(_ compressed: Data, expectedSize: Int) throws -> Data {
         guard !compressed.isEmpty else { return Data() }
 
-        var dstCapacity = max(expectedSize + 1024, compressed.count * 4, 64 * 1024)
-        let maxCapacity = 80 * 1024 * 1024
+        let streamPtr = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
+        defer { streamPtr.deallocate() }
+        guard compression_stream_init(streamPtr, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB) != COMPRESSION_STATUS_ERROR else {
+            throw ZipError.decompressionFailed
+        }
+        defer { compression_stream_destroy(streamPtr) }
 
-        while dstCapacity <= maxCapacity {
-            var destination = Data(count: dstCapacity)
-            let decodedCount: Int = compressed.withUnsafeBytes { srcRaw in
-                guard let srcPtr = srcRaw.bindMemory(to: UInt8.self).baseAddress else { return 0 }
-                return destination.withUnsafeMutableBytes { dstRaw in
-                    guard let dstPtr = dstRaw.bindMemory(to: UInt8.self).baseAddress else { return 0 }
-                    return compression_decode_buffer(
-                        dstPtr,
-                        dstCapacity,
-                        srcPtr,
-                        compressed.count,
-                        nil,
-                        COMPRESSION_ZLIB
-                    )
-                }
-            }
+        let dstBufferSize = 64 * 1024
+        let dstBuffer = UnsafeMutablePointer<UInt8>.allocate(capacity: dstBufferSize)
+        defer { dstBuffer.deallocate() }
 
-            if decodedCount > 0 && decodedCount < dstCapacity {
-                destination.count = decodedCount
-                return destination
-            }
-
-            if decodedCount == expectedSize && expectedSize > 0 {
-                destination.count = decodedCount
-                return destination
-            }
-
-            dstCapacity *= 2
+        var output = Data()
+        if expectedSize > 0 && expectedSize <= 128 * 1024 * 1024 {
+            output.reserveCapacity(expectedSize)
         }
 
-        throw ZipError.decompressionFailed
+        let flags = Int32(COMPRESSION_STREAM_FINALIZE.rawValue)
+
+        try compressed.withUnsafeBytes { rawBuf in
+            guard let srcBase = rawBuf.bindMemory(to: UInt8.self).baseAddress else {
+                throw ZipError.decompressionFailed
+            }
+            streamPtr.pointee.src_ptr = srcBase
+            streamPtr.pointee.src_size = compressed.count
+
+            while true {
+                streamPtr.pointee.dst_ptr = dstBuffer
+                streamPtr.pointee.dst_size = dstBufferSize
+
+                let status = compression_stream_process(streamPtr, flags)
+                let produced = dstBufferSize - streamPtr.pointee.dst_size
+                if produced > 0 {
+                    output.append(dstBuffer, count: produced)
+                }
+
+                switch status {
+                case COMPRESSION_STATUS_END:
+                    return
+                case COMPRESSION_STATUS_OK:
+                    if streamPtr.pointee.dst_size == 0 {
+                        continue
+                    }
+                    if streamPtr.pointee.src_size == 0 {
+                        if output.count == expectedSize {
+                            return
+                        }
+                        throw ZipError.decompressionFailed
+                    }
+                default:
+                    throw ZipError.decompressionFailed
+                }
+            }
+        }
+
+        return output
     }
 
     // MARK: - Path & Binary Helpers

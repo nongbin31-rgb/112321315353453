@@ -752,8 +752,7 @@ public final class FlagshipUpscalerModelStore: ObservableObject {
                 partial.appendingPathComponent(segment)
             }
             try fm.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let data = try LocalZipArchiveReader.extractData(at: zipURL, entry: entry)
-            try data.write(to: targetURL, options: .atomic)
+            try LocalZipArchiveReader.extractEntry(at: zipURL, entry: entry, to: targetURL)
             extractedCount += 1
         }
 
