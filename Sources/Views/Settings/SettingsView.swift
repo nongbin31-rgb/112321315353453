@@ -515,8 +515,8 @@ public struct SettingsView: View {
             .background(ArchivePageBackground())
             .navigationTitle("设置")
             .toolbar {
-                if !embeddedInNavigation {
-                    ToolbarItem(placement: .confirmationAction) {
+                ToolbarItem(placement: .confirmationAction) {
+                    if !embeddedInNavigation {
                         Button("完成") {
                             dismiss()
                         }

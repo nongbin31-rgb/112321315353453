@@ -85,8 +85,8 @@ public struct SourceManagementView: View {
             .background(ArchivePageBackground())
             .navigationTitle("在线源")
             .toolbar {
-                if !embeddedInNavigation {
-                    ToolbarItem(placement: .cancellationAction) {
+                ToolbarItem(placement: .cancellationAction) {
+                    if !embeddedInNavigation {
                         Button("完成") {
                             dismiss()
                         }
