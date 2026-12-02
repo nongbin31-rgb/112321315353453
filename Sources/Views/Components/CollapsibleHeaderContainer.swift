@@ -13,8 +13,27 @@ public final class CollapsibleHeaderController: ObservableObject {
     @Published public private(set) var isCollapsed: Bool = false
     @Published public private(set) var isScrolledPastTop: Bool = false
 
-    /// 顶栏实时测得高度（用于判断滚动位置是否已回到顶部占位区）
-    public var headerHeight: CGFloat = 150
+    /// 顶栏实时测得高度（用于判断滚动位置是否已回到顶部占位区，并同步修正下拉刷新圆圈纵坐标）
+    public var headerHeight: CGFloat = 150 {
+        didSet {
+            #if canImport(UIKit)
+            if let sv = observedScrollView {
+                applyRefreshControlOffsetIfNeeded(to: sv)
+            }
+            #endif
+        }
+    }
+
+    /// 可选自定义刷新圆圈垂直下移偏移量（用于如沉浸橱窗等忽略顶部安全区的页面；为 nil 时默认跟随 headerHeight）
+    public var customRefreshControlOffset: CGFloat? = nil {
+        didSet {
+            #if canImport(UIKit)
+            if let sv = observedScrollView {
+                applyRefreshControlOffsetIfNeeded(to: sv)
+            }
+            #endif
+        }
+    }
 
     /// 外部强制锁定展开（如正在输入搜索词、书架多选编辑模式、空列表等）
     public var forceExpanded: Bool = false {
@@ -96,6 +115,32 @@ public final class CollapsibleHeaderController: ObservableObject {
     }
 
     #if canImport(UIKit)
+    private var resolvedRefreshControlOffset: CGFloat {
+        if let custom = customRefreshControlOffset {
+            return max(0, custom)
+        }
+        return max(0, headerHeight)
+    }
+
+    private func applyRefreshControlOffsetIfNeeded(to scrollView: UIScrollView) {
+        let offset = resolvedRefreshControlOffset
+        guard offset > 0.5, let refreshControl = scrollView.refreshControl else {
+            return
+        }
+        if refreshControl.clipsToBounds {
+            refreshControl.clipsToBounds = false
+        }
+        let targetOriginY = -offset
+        if abs(refreshControl.bounds.origin.y - targetOriginY) > 0.5 {
+            refreshControl.bounds = CGRect(
+                x: refreshControl.bounds.origin.x,
+                y: targetOriginY,
+                width: refreshControl.bounds.size.width,
+                height: refreshControl.bounds.size.height
+            )
+        }
+    }
+
     public func attachIfNeeded(to scrollView: UIScrollView) {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *), AppDesignStyle.usesLiquidGlass {
@@ -104,6 +149,7 @@ public final class CollapsibleHeaderController: ObservableObject {
         }
         #endif
         scrollView.scrollsToTop = true
+        applyRefreshControlOffsetIfNeeded(to: scrollView)
 
         guard observedScrollView !== scrollView else { return }
         offsetObservation?.invalidate()
@@ -119,6 +165,11 @@ public final class CollapsibleHeaderController: ObservableObject {
     private func handleScroll(_ scrollView: UIScrollView) {
         let topInset = scrollView.adjustedContentInset.top
         let y = scrollView.contentOffset.y + topInset
+
+        // 处于顶部或下拉刷新负偏移区时，实时保持系统刷新圆圈位于悬浮顶栏正下方的空白处
+        if y <= 24 {
+            applyRefreshControlOffsetIfNeeded(to: scrollView)
+        }
 
         let pastTop = y > 6
         if pendingPastTop != pastTop {
@@ -340,11 +391,121 @@ public extension View {
     }
 }
 
+// MARK: - 顶部渐进式高斯模糊钟罩（复刻高原区满模糊 + Smoothstep 无缝羽化曲线，全版本 iOS 15 ~ iOS 26 通用）
+
+/// 在隐藏系统导航栏、列表内容向上滚入状态栏区域时，提供无硬切边的渐进式高斯模糊：
+/// - 状态栏安全区（高原区）：满额双层高斯模糊，确保时间、灵动岛与电量清晰可读
+/// - 状态栏下方羽化区：按 Smoothstep S 曲线 (1 - x^2(3 - 2x)) 10 阶平滑衰减至 0，零接缝溶入清晰画面
+/// - 极轻自适应氛围薄纱：避免实心色块割裂，保留底层漫画封面的柔润色调透出
+public struct ProgressiveTopEdgeBlurView: View {
+    @Environment(\.appVisualTheme) private var visualTheme
+    @Environment(\.colorScheme) private var colorScheme
+
+    /// 状态栏安全区下方额外向下羽化的高度（pt）
+    public var featherHeight: CGFloat
+    /// 是否显示（跟随外层动画平滑淡入淡出）
+    public var isVisible: Bool
+
+    public init(featherHeight: CGFloat = 38, isVisible: Bool = true) {
+        self.featherHeight = featherHeight
+        self.isVisible = isVisible
+    }
+
+    public var body: some View {
+        let palette = AppTheme.palette(for: visualTheme)
+        let isDark = (colorScheme == .dark)
+
+        Color.clear
+            .frame(height: featherHeight)
+            .frame(maxWidth: .infinity)
+            .background(
+                GeometryReader { geo in
+                    let totalHeight = max(1, geo.size.height)
+                    let statusHeight = max(0, totalHeight - featherHeight)
+                    let plateauRatio = min(0.76, max(0.32, statusHeight / totalHeight))
+
+                    ZStack {
+                        // 第 1 层：宽范围柔雾高斯模糊（完整覆盖高原区 + Smoothstep 羽化至底缘 0）
+                        Rectangle()
+                            .fill(Material.ultraThin)
+                            .mask(
+                                LinearGradient(
+                                    stops: Self.smoothstepMaskStops(plateau: plateauRatio, end: 1.0),
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+
+                        // 第 2 层：高原区高强高斯加深（提前在羽化中段褪去，营造由浓到淡的真变径观感）
+                        Rectangle()
+                            .fill(Material.regular)
+                            .mask(
+                                LinearGradient(
+                                    stops: Self.smoothstepMaskStops(
+                                        plateau: plateauRatio * 0.78,
+                                        end: min(0.96, plateauRatio + 0.24)
+                                    ),
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+
+                        // 第 3 层：极轻自适应氛围薄纱（保护状态栏时间电量对比度，同时透出底层封面色泽）
+                        LinearGradient(
+                            stops: Self.shadeStops(
+                                baseColor: isDark ? palette.canvas : palette.pageStart,
+                                peakAlpha: isDark ? 0.34 : 0.26,
+                                plateau: plateauRatio
+                            ),
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    }
+                    .frame(width: geo.size.width, height: geo.size.height)
+                }
+                .ignoresSafeArea(edges: .top)
+            )
+            .opacity(isVisible ? 1 : 0)
+            .allowsHitTesting(false)
+    }
+
+    private static func smoothstepMaskStops(plateau: CGFloat, end: CGFloat) -> [Gradient.Stop] {
+        let clampedPlateau = min(max(plateau, 0.0), 0.96)
+        let clampedEnd = min(max(end, clampedPlateau + 0.02), 1.0)
+        var stops: [Gradient.Stop] = [
+            .init(color: Color.black, location: 0.0),
+            .init(color: Color.black, location: clampedPlateau),
+        ]
+        let steps = 8
+        for i in 1...steps {
+            let u = CGFloat(i) / CGFloat(steps)
+            // Smoothstep: 起点与终点斜率均为 0，彻底消除人眼可见的模糊边界线
+            let alpha = max(0.0, 1.0 - (u * u * (3.0 - 2.0 * u)))
+            let loc = clampedPlateau + (clampedEnd - clampedPlateau) * u
+            stops.append(.init(color: Color.black.opacity(alpha), location: loc))
+        }
+        if clampedEnd < 1.0 {
+            stops.append(.init(color: Color.clear, location: 1.0))
+        }
+        return stops
+    }
+
+    private static func shadeStops(baseColor: Color, peakAlpha: Double, plateau: CGFloat) -> [Gradient.Stop] {
+        let p = min(max(plateau, 0.0), 0.92)
+        return [
+            .init(color: baseColor.opacity(peakAlpha), location: 0.0),
+            .init(color: baseColor.opacity(peakAlpha * 0.92), location: p),
+            .init(color: baseColor.opacity(peakAlpha * 0.42), location: p + (1.0 - p) * 0.45),
+            .init(color: baseColor.opacity(0.0), location: 1.0),
+        ]
+    }
+}
+
 // MARK: - 通用悬浮可收起顶栏包裹层
 
 /// 将顶部多行区块（标题 + 搜索框 + 筛选条）作为悬浮平面叠放在滚动内容上方：
 /// - 在列表顶端时背景透明，自然透出纸墨网格底纹
-/// - 向下浏览收起时整块平滑上移隐藏：iOS 26 直接呈现系统原生透明渐隐液态钟罩，iOS 15 保留状态栏轻量雾化衬底
+/// - 向下浏览收起时整块平滑上移隐藏，顶部平滑浮现高原 + Smoothstep 渐进式高斯模糊钟罩（iOS 15 ~ iOS 26 全版本一致生效）
 public struct CollapsibleTopBarOverlay<Header: View>: View {
     @Environment(\.appVisualTheme) private var visualTheme
     @ObservedObject public var controller: CollapsibleHeaderController
@@ -367,24 +528,11 @@ public struct CollapsibleTopBarOverlay<Header: View>: View {
         let showFloatingPlate = controller.isScrolledPastTop && !collapsed
 
         ZStack(alignment: .top) {
-            // iOS 26 交由系统原生 topEdgeEffect 透明液态钟罩处理；仅在 iOS 15 兼容模式下保留现有状态栏雾化衬底
-            if !AppDesignStyle.usesLiquidGlass {
-                Color.clear
-                    .frame(height: 0)
-                    .frame(maxWidth: .infinity)
-                    .background(
-                        ZStack {
-                            Rectangle()
-                                .fill(Material.ultraThin)
-                            if palette.isArchive {
-                                palette.pageStart.opacity(0.84)
-                            }
-                        }
-                        .opacity(collapsed ? 0.94 : 0)
-                        .ignoresSafeArea(edges: .top)
-                    )
-                    .allowsHitTesting(false)
-            }
+            // 下滑收起顶栏后：全版本（iOS 15 ~ iOS 26）呈现顶部高原 + Smoothstep 渐进式高斯模糊钟罩
+            ProgressiveTopEdgeBlurView(
+                featherHeight: 38,
+                isVisible: collapsed
+            )
 
             // 完整顶栏主体
             header()

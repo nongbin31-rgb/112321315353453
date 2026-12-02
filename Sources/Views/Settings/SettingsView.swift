@@ -510,6 +510,7 @@ public struct SettingsView: View {
                 }
                 .themeListRowSurface(store.appVisualTheme)
             }
+            .compatTopScrollEdgeSoftEffect()
             .compatScrollContentBackgroundHidden()
             .background(ArchivePageBackground())
             .navigationTitle("设置")

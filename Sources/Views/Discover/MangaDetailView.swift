@@ -191,6 +191,7 @@ public struct MangaDetailView: View {
             }
             .padding(.vertical, 12)
         }
+        .compatTopScrollEdgeSoftEffect()
         .background(ArchivePageBackground())
         .navigationTitle("漫画详情")
         .navigationBarTitleDisplayMode(.inline)

@@ -62,29 +62,31 @@ public enum AppTheme {
     public static func applyGlobalUIKitAppearance(theme: AppVisualTheme, interfaceStyle: UIUserInterfaceStyle) {
         current = theme
 
-        // 1. UINavigationBar 外观
-        let navAppearance = UINavigationBarAppearance()
-        if theme.isArchive {
-            navAppearance.configureWithTransparentBackground()
-            navAppearance.backgroundEffect = UIBlurEffect(style: .systemUltraThinMaterial)
-            navAppearance.backgroundColor = dynamicUIColor(lightHex: 0xFDFCFA, darkHex: 0x191919, lightAlpha: 0.84, darkAlpha: 0.84)
-            navAppearance.shadowColor = archiveHairlineUIColor
-            navAppearance.titleTextAttributes = [.foregroundColor: archiveInkUIColor]
-            navAppearance.largeTitleTextAttributes = [.foregroundColor: archiveInkUIColor]
-        } else {
-            navAppearance.configureWithDefaultBackground()
-        }
-        UINavigationBar.appearance().standardAppearance = navAppearance
-        UINavigationBar.appearance().compactAppearance = navAppearance
-        if theme.isArchive {
-            let scrollEdgeNav = UINavigationBarAppearance()
-            scrollEdgeNav.configureWithTransparentBackground()
-            scrollEdgeNav.shadowColor = .clear
-            scrollEdgeNav.titleTextAttributes = [.foregroundColor: archiveInkUIColor]
-            scrollEdgeNav.largeTitleTextAttributes = [.foregroundColor: archiveInkUIColor]
-            UINavigationBar.appearance().scrollEdgeAppearance = scrollEdgeNav
-        } else {
-            UINavigationBar.appearance().scrollEdgeAppearance = nil
+        // 1. UINavigationBar 外观（仅在非 iOS 26 Liquid Glass 或兼容模式下覆写，避免在 iOS 26 退回旧版实心横条导航栏）
+        if !AppDesignStyle.usesLiquidGlass {
+            let navAppearance = UINavigationBarAppearance()
+            if theme.isArchive {
+                navAppearance.configureWithTransparentBackground()
+                navAppearance.backgroundEffect = UIBlurEffect(style: .systemUltraThinMaterial)
+                navAppearance.backgroundColor = dynamicUIColor(lightHex: 0xFDFCFA, darkHex: 0x191919, lightAlpha: 0.84, darkAlpha: 0.84)
+                navAppearance.shadowColor = archiveHairlineUIColor
+                navAppearance.titleTextAttributes = [.foregroundColor: archiveInkUIColor]
+                navAppearance.largeTitleTextAttributes = [.foregroundColor: archiveInkUIColor]
+            } else {
+                navAppearance.configureWithDefaultBackground()
+            }
+            UINavigationBar.appearance().standardAppearance = navAppearance
+            UINavigationBar.appearance().compactAppearance = navAppearance
+            if theme.isArchive {
+                let scrollEdgeNav = UINavigationBarAppearance()
+                scrollEdgeNav.configureWithTransparentBackground()
+                scrollEdgeNav.shadowColor = .clear
+                scrollEdgeNav.titleTextAttributes = [.foregroundColor: archiveInkUIColor]
+                scrollEdgeNav.largeTitleTextAttributes = [.foregroundColor: archiveInkUIColor]
+                UINavigationBar.appearance().scrollEdgeAppearance = scrollEdgeNav
+            } else {
+                UINavigationBar.appearance().scrollEdgeAppearance = nil
+            }
         }
 
         // 2. UITabBar 外观（仅在非 iOS 26 Liquid Glass 原生悬浮栏或兼容模式下微调底色与墨色图标）
@@ -123,7 +125,7 @@ public enum AppTheme {
 
     @MainActor
     private static func refreshAppearanceRecursively(in view: UIView) {
-        if let navBar = view as? UINavigationBar {
+        if let navBar = view as? UINavigationBar, !AppDesignStyle.usesLiquidGlass {
             navBar.standardAppearance = UINavigationBar.appearance().standardAppearance
             navBar.compactAppearance = UINavigationBar.appearance().compactAppearance
             navBar.scrollEdgeAppearance = UINavigationBar.appearance().scrollEdgeAppearance

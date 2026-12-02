@@ -256,13 +256,23 @@ final class DiscoverShowcaseController: ObservableObject {
             }
         }
 
-        // 1. 优先把人气榜 / 周排行放在第 1 泳道（对应「热门」）
-        appendMatching { cat in
-            cat.title.contains("人气") || cat.title.contains("周排行") || cat.title.contains("热门")
-        }
-        // 2. 紧跟最新 / 全部更新流
-        appendMatching { cat in
-            cat.title.contains("最新") || cat.title == "全部"
+        if source.kind == .jm {
+            // 禁漫天堂优先将「最新」排在首位以驱动顶部巨幕实时刷新，紧接「周排行」
+            appendMatching { cat in
+                cat.id == "0:mr" || cat.title.contains("最新")
+            }
+            appendMatching { cat in
+                cat.title.contains("周排行") || cat.title.contains("人气") || cat.title.contains("热门")
+            }
+        } else {
+            // 1. 优先把人气榜 / 热门放在第 1 泳道
+            appendMatching { cat in
+                cat.title.contains("人气") || cat.title.contains("周排行") || cat.title.contains("热门")
+            }
+            // 2. 紧跟最新 / 全部更新流
+            appendMatching { cat in
+                cat.title.contains("最新") || cat.title == "全部"
+            }
         }
         // 3. 热门品类泳道（韩漫 / 日漫 / 单行本 / 同人 / 月榜 / 完结）
         let preferredKeywords = ["韩漫", "日漫", "单行本", "单本", "同人", "月排行", "完结", "热血", "恋爱"]
@@ -353,14 +363,7 @@ struct DiscoverImmersiveShowcaseView: View {
                 } else {
                     ScrollView(showsIndicators: false) {
                         VStack(spacing: 0) {
-                            // UIScrollView 探针（绑定顶部透明钟罩与上下滚动折叠状态）
-                            Color.clear
-                                .frame(height: 0)
-                                .background(
-                                    ScrollViewAncestorProbe(controller: scrollBarController)
-                                )
-
-                            // 1. 顶部全屏出血巨幕轮播（向上延伸覆盖状态栏安全区，且保留 ScrollView 原生安全区以兼容 iOS 26 顶部透明钟罩）
+                            // 1. 顶部全屏出血巨幕轮播（向上延伸覆盖状态栏安全区）
                             if !showcaseController.heroItems.isEmpty {
                                 ShowcaseHeroCarouselView(
                                     items: showcaseController.heroItems,
@@ -396,9 +399,12 @@ struct DiscoverImmersiveShowcaseView: View {
                             .padding(.top, 14)
                             .padding(.bottom, AppDesignStyle.usesLiquidGlass ? 34 : 20)
                         }
+                        .background(
+                            ScrollViewAncestorProbe(controller: scrollBarController)
+                        )
                     }
                     .coordinateSpace(name: "showcase_scroll")
-                    .compatTopScrollEdgeSoftEffect()
+                    .ignoresSafeArea(edges: .top)
                     .refreshable {
                         await showcaseController.ensureLoaded(
                             source: activeSource,
@@ -408,24 +414,11 @@ struct DiscoverImmersiveShowcaseView: View {
                     }
                 }
 
-                // iOS 15 兼容模式：向下滑走巨幕并收起胶囊栏后，保留状态栏雾化衬底（iOS 26 走系统原生透明液态钟罩）
-                if !AppDesignStyle.usesLiquidGlass {
-                    let palette = themePalette
-                    Color.clear
-                        .frame(height: 0)
-                        .frame(maxWidth: .infinity)
-                        .background(
-                            ZStack {
-                                Rectangle().fill(Material.ultraThin)
-                                if palette.isArchive {
-                                    palette.pageStart.opacity(0.84)
-                                }
-                            }
-                            .opacity(topBarCollapsed ? 0.94 : 0)
-                            .ignoresSafeArea(edges: .top)
-                        )
-                        .allowsHitTesting(false)
-                }
+                // 下滑收起悬浮胶囊后：全版本（iOS 15 ~ iOS 26）呈现顶部高原 + Smoothstep 渐进式高斯模糊钟罩
+                ProgressiveTopEdgeBlurView(
+                    featherHeight: 38,
+                    isVisible: topBarCollapsed
+                )
 
                 // 顶部极简悬浮液态玻璃胶囊栏（左：图源下拉菜单 + 管理源站；右：搜索 + 排布/设置菜单）
                 floatingGlassTopBar
@@ -438,6 +431,7 @@ struct DiscoverImmersiveShowcaseView: View {
             .onAppear {
                 resolvedTopSafeInset = safeTop
                 scrollBarController.headerHeight = 96
+                scrollBarController.customRefreshControlOffset = safeTop + 50
                 scrollBarController.forceExpanded = showcaseController.channels.isEmpty
             }
             .onChange(of: showcaseController.channels.isEmpty) { empty in
@@ -791,12 +785,13 @@ private struct ShowcaseHeroCarouselView: View {
     var body: some View {
         let palette = AppTheme.palette(for: visualTheme)
         let isDark = (colorScheme == .dark)
+        let totalBaseHeight = baseVisibleHeight + safeTopInset
 
         GeometryReader { geo in
             let minY = geo.frame(in: .named("showcase_scroll")).minY
-            // 静止时 minY == safeTopInset；向下拉动时 overshoot > 0 产生原生果冻放大视差
-            let pullDownOvershoot = max(0, minY - safeTopInset)
-            let renderHeight = baseVisibleHeight + safeTopInset + pullDownOvershoot
+            // ScrollView 已 ignoresSafeArea(.top)：静止时 minY == 0，向下拉动时 minY > 0 实时拉伸并钉死物理顶缘 y = 0
+            let pullDownOvershoot = max(0, minY)
+            let renderHeight = totalBaseHeight + pullDownOvershoot
 
             ZStack(alignment: .bottom) {
                 TabView(selection: $selection) {
@@ -821,18 +816,18 @@ private struct ShowcaseHeroCarouselView: View {
                         }
                 )
 
-                // 顶部轻暗晕（保护白色悬浮玻璃胶囊在极亮白色封面上依然清晰晶莹）
+                // 顶部轻暗晕（保护状态栏时间电量与悬浮玻璃胶囊在极亮白色封面上依然清晰晶莹）
                 VStack(spacing: 0) {
                     LinearGradient(
                         colors: [
-                            Color.black.opacity(isDark ? 0.46 : 0.34),
-                            Color.black.opacity(0.12),
+                            Color.black.opacity(isDark ? 0.48 : 0.36),
+                            Color.black.opacity(0.14),
                             Color.clear
                         ],
                         startPoint: .top,
                         endPoint: .bottom
                     )
-                    .frame(height: safeTopInset + 64)
+                    .frame(height: safeTopInset + 68)
 
                     Spacer(minLength: 0)
                 }
@@ -866,9 +861,9 @@ private struct ShowcaseHeroCarouselView: View {
                 }
             }
             .frame(width: max(1, containerWidth), height: renderHeight)
-            .offset(y: -(safeTopInset + pullDownOvershoot))
+            .offset(y: -pullDownOvershoot)
         }
-        .frame(height: baseVisibleHeight)
+        .frame(height: totalBaseHeight)
     }
 }
 
@@ -1007,15 +1002,23 @@ private struct ShowcaseHeroSlidePage: View {
             return trimmed
         }
         var segments: [String] = []
-        if let group = meta.groupName, !group.isEmpty {
+        var usedTokens = Set<String>()
+        if let group = meta.groupName?.trimmingCharacters(in: .whitespacesAndNewlines), !group.isEmpty {
+            usedTokens.insert(group.lowercased())
             segments.append("社团/汉化：\(group)")
         }
-        let badges = meta.extractedBadges.filter { !$0.isEmpty }.prefix(2)
-        if !badges.isEmpty {
-            segments.append(badges.joined(separator: " · "))
+        let uniqueBadges = meta.extractedBadges
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && usedTokens.insert($0.lowercased()).inserted }
+            .prefix(2)
+        if !uniqueBadges.isEmpty {
+            segments.append(uniqueBadges.joined(separator: " · "))
         }
-        if !tags.isEmpty {
-            segments.append("标签：\(tags.joined(separator: " / "))")
+        let uniqueTags = tags
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && usedTokens.insert($0.lowercased()).inserted }
+        if !uniqueTags.isEmpty {
+            segments.append("标签：\(uniqueTags.joined(separator: " / "))")
         }
         if segments.isEmpty {
             return "轻触海报进入详情页查看完整简介与全部章节列表"
