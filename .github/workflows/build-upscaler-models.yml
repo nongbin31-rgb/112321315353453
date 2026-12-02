@@ -51,6 +51,7 @@ jobs:
           pip install --no-cache-dir \
             "numpy<2.0" \
             "torch>=2.2,<2.6" \
+            "safetensors>=0.4.2" \
             "spandrel>=0.4.1" \
             "coremltools>=8.0"
 

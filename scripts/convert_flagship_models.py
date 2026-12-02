@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 import urllib.request
 import zipfile
 from datetime import datetime, timezone
@@ -47,7 +48,7 @@ MODEL_SPECS: List[Dict[str, Any]] = [
         "badge": "全彩推荐",
         "summary": "IllustrationJaNai V3 SPAN 2x 去噪版，极速去除全彩韩漫/彩页压缩块与印刷网点，色彩通透无油画感。",
         "sourceURL": "https://github.com/the-database/MangaJaNai/releases/download/3.0.0/IllustrationJaNai_V3denoise.zip",
-        "archiveMemberGlob": "*SPAN*.pth",
+        "archiveMemberGlob": "*SPAN*.safetensors",
         "license": "CC-BY-NC-SA-4.0 / Community Open",
     },
     {
@@ -63,7 +64,7 @@ MODEL_SPECS: List[Dict[str, Any]] = [
         "badge": "细节保留",
         "summary": "IllustrationJaNai V3 SPAN 2x 细节版，保留更多原画笔触、发丝与皮肤纹理，适合高画质彩漫与同人本。",
         "sourceURL": "https://github.com/the-database/MangaJaNai/releases/download/3.0.0/IllustrationJaNai_V3detail.zip",
-        "archiveMemberGlob": "*SPAN*.pth",
+        "archiveMemberGlob": "*SPAN*.safetensors",
         "license": "CC-BY-NC-SA-4.0 / Community Open",
     },
     {
@@ -260,9 +261,29 @@ def resolve_weight_file(spec: Dict[str, Any], work_dir: Path) -> Path:
         return target
 
 
+def _coreml_safe_pixel_unshuffle(x: torch.Tensor, downscale_factor: int) -> torch.Tensor:
+    b, c, h, w = x.shape
+    r = int(downscale_factor)
+    x = x.reshape(b, c, h // r, r, w // r, r)
+    x = x.permute(0, 1, 3, 5, 2, 4).contiguous()
+    return x.reshape(b, c * r * r, h // r, w // r)
+
+
+def patch_torch_ops_for_coreml() -> None:
+    """Replace ops lacking CoreML MIL converters (e.g. aten::pixel_unshuffle) with pure reshape+permute."""
+    torch.nn.functional.pixel_unshuffle = _coreml_safe_pixel_unshuffle
+    torch.pixel_unshuffle = _coreml_safe_pixel_unshuffle
+
+    def _safe_pixel_unshuffle_forward(self, input: torch.Tensor) -> torch.Tensor:
+        return _coreml_safe_pixel_unshuffle(input, self.downscale_factor)
+
+    nn.PixelUnshuffle.forward = _safe_pixel_unshuffle_forward
+
+
 def load_sr_module(weight_path: Path) -> nn.Module:
     from spandrel import ImageModelDescriptor, ModelLoader
 
+    patch_torch_ops_for_coreml()
     loader = ModelLoader(device=torch.device("cpu"))
     descriptor = loader.load_from_file(str(weight_path))
     if not isinstance(descriptor, ImageModelDescriptor):
@@ -490,7 +511,8 @@ def main() -> int:
                 existing_by_id[entry["id"]] = entry
             except Exception as exc:
                 msg = f"{spec['id']}: {exc}"
-                print(f"!! FAILED {msg}", file=sys.stderr)
+                print(f"::warning::FAILED {msg}", file=sys.stderr)
+                traceback.print_exc()
                 failures.append(msg)
 
     ordered_models: List[Dict[str, Any]] = []

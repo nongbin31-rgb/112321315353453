@@ -75,7 +75,7 @@ public struct FlagshipUpscalerStoreView: View {
         self.isPresentedModally = isPresentedModally
     }
 
-    private var palette: ThemePalette {
+    private var palette: AppThemePalette {
         AppTheme.palette(for: visualTheme)
     }
 
@@ -422,30 +422,31 @@ public struct FlagshipUpscalerStoreView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(FilterTab.allCases) { tab in
-                    let isSelected = (selectedTab == tab)
-                    let title: String = {
-                        if tab == .installed {
-                            return "已安装 (\(modelStore.installedOrderedList.count))"
-                        }
-                        return tab.rawValue
-                    }()
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.18)) {
-                            selectedTab = tab
-                        }
-                    } label: {
-                        Text(title)
-                            .font(.caption.weight(isSelected ? .semibold : .regular))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .foregroundStyle(isSelected ? palette.onAccent : palette.ink)
-                            .themeChipBackground(isSelected: isSelected)
-                    }
-                    .buttonStyle(.plain)
+                    filterTabChip(tab)
                 }
             }
             .padding(.vertical, 2)
         }
+    }
+
+    private func filterTabChip(_ tab: FilterTab) -> some View {
+        let isSelected = (selectedTab == tab)
+        let title = (tab == .installed)
+            ? "已安装 (\(modelStore.installedOrderedList.count))"
+            : tab.rawValue
+        return Button {
+            withAnimation(.easeInOut(duration: 0.18)) {
+                selectedTab = tab
+            }
+        } label: {
+            Text(title)
+                .font(.caption.weight(isSelected ? .semibold : .regular))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .foregroundStyle(isSelected ? palette.onAccent : palette.ink)
+                .themeChipBackground(isSelected: isSelected)
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - 单模型卡片
