@@ -261,6 +261,9 @@ def resolve_weight_file(spec: Dict[str, Any], work_dir: Path) -> Path:
         return target
 
 
+_ORIG_F_PAD = torch.nn.functional.pad
+
+
 def _coreml_safe_pixel_unshuffle(x: torch.Tensor, downscale_factor: int) -> torch.Tensor:
     b, c, h, w = x.shape
     r = int(downscale_factor)
@@ -269,10 +272,46 @@ def _coreml_safe_pixel_unshuffle(x: torch.Tensor, downscale_factor: int) -> torc
     return x.reshape(b, c * r * r, h // r, w // r)
 
 
+def _coreml_safe_pad(
+    x: torch.Tensor,
+    pad,
+    mode: str = "constant",
+    value=None,
+) -> torch.Tensor:
+    pad_list = [int(p) for p in pad]
+    if not any(p < 0 for p in pad_list):
+        return _ORIG_F_PAD(x, pad, mode=mode, value=value)
+
+    # Convert negative padding (e.g. Real-CUGAN crop F.pad(x, (-4, -4, -4, -4))) into explicit tensor slices,
+    # because CoreML MIL pad op strictly requires non-negative padding values.
+    ndim = x.dim()
+    num_dims = len(pad_list) // 2
+    slices = [slice(None)] * ndim
+    non_neg_pad = list(pad_list)
+
+    for idx in range(num_dims):
+        dim = ndim - 1 - idx
+        p_before = pad_list[2 * idx]
+        p_after = pad_list[2 * idx + 1]
+        dim_size = int(x.shape[dim])
+        start = -p_before if p_before < 0 else 0
+        end = dim_size + p_after if p_after < 0 else dim_size
+        if p_before < 0 or p_after < 0:
+            slices[dim] = slice(start, end)
+            non_neg_pad[2 * idx] = max(0, p_before)
+            non_neg_pad[2 * idx + 1] = max(0, p_after)
+
+    out = x[tuple(slices)]
+    if any(p > 0 for p in non_neg_pad):
+        out = _ORIG_F_PAD(out, tuple(non_neg_pad), mode=mode, value=value)
+    return out
+
+
 def patch_torch_ops_for_coreml() -> None:
-    """Replace ops lacking CoreML MIL converters (e.g. aten::pixel_unshuffle) with pure reshape+permute."""
+    """Replace ops lacking CoreML MIL support (pixel_unshuffle, negative F.pad) with MIL-safe equivalents."""
     torch.nn.functional.pixel_unshuffle = _coreml_safe_pixel_unshuffle
     torch.pixel_unshuffle = _coreml_safe_pixel_unshuffle
+    torch.nn.functional.pad = _coreml_safe_pad
 
     def _safe_pixel_unshuffle_forward(self, input: torch.Tensor) -> torch.Tensor:
         return _coreml_safe_pixel_unshuffle(input, self.downscale_factor)

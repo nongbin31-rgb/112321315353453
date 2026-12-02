@@ -43,6 +43,64 @@ jobs:
       - name: Fetch open-source upscaler engines
         run: bash scripts/fetch_vendor.sh
 
+      - name: Verify LocalZipArchiveReader streaming unpack
+        run: |
+          set -euo pipefail
+          WORK_DIR="/tmp/zip_self_test"
+          rm -rf "${WORK_DIR}"
+          mkdir -p "${WORK_DIR}/src" "${WORK_DIR}/out"
+          python3 - << 'PYEOF'
+          import hashlib, os, zipfile
+          work = "/tmp/zip_self_test"
+          src = os.path.join(work, "src")
+          os.makedirs(os.path.join(src, "demo.mlmodelc", "weights"), exist_ok=True)
+          files = {
+              "demo.mlmodelc/empty.bin": b"",
+              "demo.mlmodelc/small.bin": b"hello-coreml-bundle-" * 12,
+              "demo.mlmodelc/model.mil": (b"func main(tensor<fp16, [1,3,128,128]> x) {\n}\n") * 18000,
+              "demo.mlmodelc/weights/weight.bin": os.urandom(33 * 1024 * 1024 + 451264),
+          }
+          zip_path = os.path.join(work, "demo.mlmodelc.zip")
+          with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+              for rel, payload in files.items():
+                  full = os.path.join(src, rel)
+                  with open(full, "wb") as f:
+                      f.write(payload)
+                  zf.write(full, arcname=rel)
+          print("Created test archive:", os.path.getsize(zip_path), "bytes")
+          PYEOF
+          cat > "${WORK_DIR}/main.swift" << 'SWIFTEOF'
+          import Foundation
+          let work = URL(fileURLWithPath: "/tmp/zip_self_test")
+          let zipURL = work.appendingPathComponent("demo.mlmodelc.zip")
+          let outDir = work.appendingPathComponent("out")
+          let entries = try LocalZipArchiveReader.listAllEntries(at: zipURL)
+          guard entries.count == 4 else {
+              fatalError("Expected 4 entries, got \(entries.count)")
+          }
+          for entry in entries {
+              let dst = outDir.appendingPathComponent(entry.path)
+              try FileManager.default.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
+              try LocalZipArchiveReader.extractEntry(at: zipURL, entry: entry, to: dst)
+              let orig = work.appendingPathComponent("src").appendingPathComponent(entry.path)
+              let origData = try Data(contentsOf: orig)
+              let outData = try Data(contentsOf: dst)
+              guard origData == outData else {
+                  fatalError("Mismatch for \(entry.path): orig=\(origData.count), out=\(outData.count)")
+              }
+              if entry.uncompressedSize < 1_000_000 {
+                  let memData = try LocalZipArchiveReader.extractData(at: zipURL, entry: entry)
+                  guard memData == origData else {
+                      fatalError("extractData mismatch for \(entry.path)")
+                  }
+              }
+              print("Verified OK:", entry.path, outData.count, "bytes")
+          }
+          SWIFTEOF
+          swiftc -O Sources/Services/Local/LocalArchiveReaders.swift "${WORK_DIR}/main.swift" -o "${WORK_DIR}/zip_test"
+          "${WORK_DIR}/zip_test"
+          rm -rf "${WORK_DIR}"
+
       - name: Generate Xcode project (iOS 26)
         run: xcodegen generate --spec project.yml
 

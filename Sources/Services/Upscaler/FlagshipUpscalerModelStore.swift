@@ -479,13 +479,29 @@ public final class FlagshipUpscalerModelStore: ObservableObject {
                     self?.downloadStates[modelID] = .verifying
                 }
 
+                var effectiveDescriptor = descriptor
                 let expectedHash = descriptor.sha256.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 if !expectedHash.isEmpty {
                     let actualHash = try await Task.detached(priority: .utility) {
                         try Self.computeSHA256(of: tempFileURL)
                     }.value
                     if actualHash != expectedHash {
-                        throw FlagshipModelStoreError.checksumMismatch(expected: expectedHash, actual: actualHash)
+                        // 云端可能刚刚重跑模型工坊更新了压缩包，静默刷新一次清单做二次核对
+                        await self?.refreshManifest()
+                        let refreshedDescriptor = await MainActor.run {
+                            self?.descriptor(for: modelID)
+                        }
+                        let refreshedExpected = refreshedDescriptor?.sha256
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                            .lowercased() ?? ""
+                        if !refreshedExpected.isEmpty, refreshedExpected == actualHash, let refreshedDescriptor {
+                            effectiveDescriptor = refreshedDescriptor
+                        } else {
+                            throw FlagshipModelStoreError.checksumMismatch(
+                                expected: refreshedExpected.isEmpty ? expectedHash : refreshedExpected,
+                                actual: actualHash
+                            )
+                        }
                     }
                 }
 
@@ -495,10 +511,11 @@ public final class FlagshipUpscalerModelStore: ObservableObject {
                     self?.downloadStates[modelID] = .installing
                 }
 
+                let descriptorForInstall = effectiveDescriptor
                 let installedRecord = try await Task.detached(priority: .utility) {
                     try Self.unpackAndInstallArchive(
                         archiveURL: tempFileURL,
-                        descriptor: descriptor,
+                        descriptor: descriptorForInstall,
                         rootDirectory: rootDir,
                         modelsDirectory: modelsDir
                     )
