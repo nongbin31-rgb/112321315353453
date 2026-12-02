@@ -167,6 +167,7 @@ public struct WifiTransferView: View {
                 .themeListRowSurface(store.appVisualTheme)
             }
         }
+        .compatTopScrollEdgeSoftEffect()
         .compatScrollContentBackgroundHidden()
         .background(ArchivePageBackground())
         .environment(\.appVisualTheme, store.appVisualTheme)

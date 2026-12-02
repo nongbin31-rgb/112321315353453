@@ -35,6 +35,12 @@ public final class CollapsibleHeaderController: ObservableObject {
         }
     }
 
+    /// 在 iOS 26 上是否在顶部静止区（y <= 24）临时隐藏原生顶部边缘模糊（供全屏出血巨幕海报顶部保持清澈，下滑超过 24pt 后自动开启柔和钟罩）
+    public var hideTopEdgeEffectAtRest: Bool = false
+
+    /// 是否禁用下拉刷新圆圈偏移（原生导航栏页面由系统自动定位，无需干预）
+    public var disableRefreshControlOffset: Bool = false
+
     /// 外部强制锁定展开（如正在输入搜索词、书架多选编辑模式、空列表等）
     public var forceExpanded: Bool = false {
         didSet {
@@ -123,6 +129,7 @@ public final class CollapsibleHeaderController: ObservableObject {
     }
 
     private func applyRefreshControlOffsetIfNeeded(to scrollView: UIScrollView) {
+        guard !disableRefreshControlOffset else { return }
         let offset = resolvedRefreshControlOffset
         guard offset > 0.5, let refreshControl = scrollView.refreshControl else {
             return
@@ -141,13 +148,23 @@ public final class CollapsibleHeaderController: ObservableObject {
         }
     }
 
-    public func attachIfNeeded(to scrollView: UIScrollView) {
+    private func syncTopEdgeEffect(for scrollView: UIScrollView, y: CGFloat) {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *), AppDesignStyle.usesLiquidGlass {
-            scrollView.topEdgeEffect.isHidden = false
-            scrollView.topEdgeEffect.style = .soft
+            let shouldHide = hideTopEdgeEffectAtRest && y <= 24
+            if scrollView.topEdgeEffect.isHidden != shouldHide {
+                scrollView.topEdgeEffect.isHidden = shouldHide
+            }
+            if !shouldHide {
+                scrollView.topEdgeEffect.style = .soft
+            }
         }
         #endif
+    }
+
+    public func attachIfNeeded(to scrollView: UIScrollView) {
+        let currentY = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
+        syncTopEdgeEffect(for: scrollView, y: currentY)
         scrollView.scrollsToTop = true
         applyRefreshControlOffsetIfNeeded(to: scrollView)
 
@@ -165,6 +182,8 @@ public final class CollapsibleHeaderController: ObservableObject {
     private func handleScroll(_ scrollView: UIScrollView) {
         let topInset = scrollView.adjustedContentInset.top
         let y = scrollView.contentOffset.y + topInset
+
+        syncTopEdgeEffect(for: scrollView, y: y)
 
         // 处于顶部或下拉刷新负偏移区时，实时保持系统刷新圆圈位于悬浮顶栏正下方的空白处
         if y <= 24 {
@@ -425,7 +444,7 @@ public struct ProgressiveTopEdgeBlurView: View {
                     let plateauRatio = min(0.76, max(0.32, statusHeight / totalHeight))
 
                     ZStack {
-                        // 第 1 层：宽范围柔雾高斯模糊（完整覆盖高原区 + Smoothstep 羽化至底缘 0）
+                        // 纯净通透单层超薄高斯模糊（去掉发白的 Material.regular，透出底层封面缤纷色泽，10 阶 Smoothstep 无缝羽化）
                         Rectangle()
                             .fill(Material.ultraThin)
                             .mask(
@@ -436,25 +455,11 @@ public struct ProgressiveTopEdgeBlurView: View {
                                 )
                             )
 
-                        // 第 2 层：高原区高强高斯加深（提前在羽化中段褪去，营造由浓到淡的真变径观感）
-                        Rectangle()
-                            .fill(Material.regular)
-                            .mask(
-                                LinearGradient(
-                                    stops: Self.smoothstepMaskStops(
-                                        plateau: plateauRatio * 0.78,
-                                        end: min(0.96, plateauRatio + 0.24)
-                                    ),
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                            )
-
-                        // 第 3 层：极轻自适应氛围薄纱（保护状态栏时间电量对比度，同时透出底层封面色泽）
+                        // 极轻氛围压边（浅色 6% / 深色 14%，对齐 Wenku8 5.5% 通透度，不再发白发闷）
                         LinearGradient(
                             stops: Self.shadeStops(
-                                baseColor: isDark ? palette.canvas : palette.pageStart,
-                                peakAlpha: isDark ? 0.34 : 0.26,
+                                baseColor: isDark ? Color.black : palette.pageStart,
+                                peakAlpha: isDark ? 0.16 : 0.08,
                                 plateau: plateauRatio
                             ),
                             startPoint: .top,

@@ -588,6 +588,7 @@ public struct LocalMangaMergePickerSheet: View {
                     }
                 }
             }
+            .compatTopScrollEdgeSoftEffect()
             .navigationTitle("合并已导入漫画")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

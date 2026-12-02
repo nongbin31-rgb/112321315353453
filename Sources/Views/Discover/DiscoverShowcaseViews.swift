@@ -317,7 +317,8 @@ struct DiscoverImmersiveShowcaseView: View {
     @State private var lastManualHeroSwipeAt: Date = .distantPast
     @State private var showingSourceManagerSheet = false
     @State private var showingSettingsSheet = false
-    @State private var resolvedTopSafeInset: CGFloat = 54
+    @State private var containerWidth: CGFloat = UIScreen.main.bounds.width
+    @State private var resolvedTopSafeInset: CGFloat = AppDesignStyle.usesLiquidGlass ? 104 : 54
 
     private let autoAdvanceTimer = Timer.publish(every: 5.5, on: .main, in: .common).autoconnect()
 
@@ -350,94 +351,36 @@ struct DiscoverImmersiveShowcaseView: View {
     }
 
     var body: some View {
-        GeometryReader { outerGeo in
-            let safeTop = Self.effectiveTopSafeInset(from: outerGeo)
-            let topBarCollapsed = scrollBarController.isCollapsed && !scrollBarController.forceExpanded
-
-            ZStack(alignment: .top) {
-                // 主体内容区
-                if showcaseController.isInitialLoading && showcaseController.channels.isEmpty {
-                    showcaseLoadingSkeleton(safeTop: safeTop, screenWidth: outerGeo.size.width)
-                } else if let errorMessage = showcaseController.errorMessage, showcaseController.channels.isEmpty {
-                    showcaseErrorState(message: errorMessage, safeTop: safeTop)
-                } else {
-                    ScrollView(showsIndicators: false) {
-                        VStack(spacing: 0) {
-                            // 1. 顶部全屏出血巨幕轮播（向上延伸覆盖状态栏安全区）
-                            if !showcaseController.heroItems.isEmpty {
-                                ShowcaseHeroCarouselView(
-                                    items: showcaseController.heroItems,
-                                    selection: $heroSelection,
-                                    safeTopInset: safeTop,
-                                    containerWidth: outerGeo.size.width,
-                                    onUserInteract: {
-                                        lastManualHeroSwipeAt = Date()
-                                    }
-                                )
-                            } else {
-                                Color.clear.frame(height: 56)
-                            }
-
-                            // 2. 多频道横向封面泳道流
-                            LazyVStack(spacing: 24) {
-                                ForEach(showcaseController.channels) { section in
-                                    ShowcaseChannelShelfRow(
-                                        section: section,
-                                        source: activeSource,
-                                        store: store
-                                    )
-                                }
-
-                                // 3. 更多细分题材频道速览胶囊（当图源拥有超过 5 个分类时完整承接）
-                                if !showcaseController.extraCategories.isEmpty, let source = activeSource {
-                                    extraCategoryExplorerSection(
-                                        categories: showcaseController.extraCategories,
-                                        source: source
-                                    )
-                                }
-                            }
-                            .padding(.top, 14)
-                            .padding(.bottom, AppDesignStyle.usesLiquidGlass ? 34 : 20)
-                        }
-                        .background(
-                            ScrollViewAncestorProbe(controller: scrollBarController)
-                        )
-                    }
-                    .coordinateSpace(name: "showcase_scroll")
-                    .ignoresSafeArea(edges: .top)
-                    .refreshable {
-                        await showcaseController.ensureLoaded(
-                            source: activeSource,
-                            store: store,
-                            forceRefresh: true
-                        )
-                    }
-                }
-
-                // 下滑收起悬浮胶囊后：全版本（iOS 15 ~ iOS 26）呈现顶部高原 + Smoothstep 渐进式高斯模糊钟罩
-                ProgressiveTopEdgeBlurView(
-                    featherHeight: 38,
-                    isVisible: topBarCollapsed
-                )
-
-                // 顶部极简悬浮液态玻璃胶囊栏（左：图源下拉菜单 + 管理源站；右：搜索 + 排布/设置菜单）
-                floatingGlassTopBar
-                    .padding(.horizontal, 16)
-                    .padding(.top, 6)
-                    .offset(y: topBarCollapsed ? -(safeTop + 68) : 0)
-                    .opacity(topBarCollapsed ? 0 : 1)
-                    .allowsHitTesting(!topBarCollapsed)
-            }
-            .onAppear {
-                resolvedTopSafeInset = safeTop
-                scrollBarController.headerHeight = 96
-                scrollBarController.customRefreshControlOffset = safeTop + 50
-                scrollBarController.forceExpanded = showcaseController.channels.isEmpty
-            }
-            .onChange(of: showcaseController.channels.isEmpty) { empty in
-                scrollBarController.forceExpanded = empty
+        Group {
+            if AppDesignStyle.usesLiquidGlass {
+                nativeGlassShowcaseBody
+            } else {
+                legacyFloatingShowcaseBody
             }
         }
+        .compatSplitLeadingAndTrailingToolbar(
+            enabled: AppDesignStyle.usesLiquidGlass,
+            leading: {
+                sourcePickerMenu(isNativeToolbar: true)
+            },
+            trailingFirst: {
+                NavigationLink(
+                    destination: MangaSearchView(
+                        initialQuery: "",
+                        initialSourceID: activeSource?.id,
+                        suggestedTags: suggestedSearchTags,
+                        autoSubmit: false
+                    )
+                ) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 15, weight: .semibold))
+                }
+                .accessibilityLabel("搜索漫画")
+            },
+            trailingSecond: {
+                moreOptionsMenu(isNativeToolbar: true)
+            }
+        )
         .task(id: activeSource?.id ?? "none") {
             heroSelection = 0
             scrollBarController.resetForContentReload()
@@ -465,140 +408,339 @@ struct DiscoverImmersiveShowcaseView: View {
         }
     }
 
-    // MARK: - 顶部极简悬浮玻璃胶囊栏（还原参考图 1 & 图 2）
+    /// iOS 26 原生 Liquid Glass 导航栏模式：顶部按钮常驻原生液态玻璃工具栏，下滑时呈现与「更多」页同款原生透明变径高斯钟罩
+    private var nativeGlassShowcaseBody: some View {
+        Group {
+            if showcaseController.isInitialLoading && showcaseController.channels.isEmpty {
+                showcaseLoadingSkeleton(safeTop: resolvedTopSafeInset, screenWidth: containerWidth)
+            } else if let errorMessage = showcaseController.errorMessage, showcaseController.channels.isEmpty {
+                showcaseErrorState(message: errorMessage, safeTop: resolvedTopSafeInset)
+            } else {
+                ScrollView(showsIndicators: false) {
+                    VStack(spacing: 0) {
+                        if !showcaseController.heroItems.isEmpty {
+                            ShowcaseHeroCarouselView(
+                                items: showcaseController.heroItems,
+                                selection: $heroSelection,
+                                safeTopInset: resolvedTopSafeInset,
+                                containerWidth: containerWidth,
+                                usesNativeNavBar: true,
+                                onUserInteract: {
+                                    lastManualHeroSwipeAt = Date()
+                                }
+                            )
+                        }
 
-    private var floatingGlassTopBar: some View {
-        let onHeroBackdrop = !showcaseController.heroItems.isEmpty
+                        LazyVStack(spacing: 24) {
+                            ForEach(showcaseController.channels) { section in
+                                ShowcaseChannelShelfRow(
+                                    section: section,
+                                    source: activeSource,
+                                    store: store
+                                )
+                            }
+
+                            if !showcaseController.extraCategories.isEmpty, let source = activeSource {
+                                extraCategoryExplorerSection(
+                                    categories: showcaseController.extraCategories,
+                                    source: source
+                                )
+                            }
+                        }
+                        .padding(.top, 14)
+                        .padding(.bottom, 34)
+                    }
+                    .background(
+                        ScrollViewAncestorProbe(controller: scrollBarController)
+                    )
+                }
+                .compatTopScrollEdgeSoftEffect()
+                .refreshable {
+                    await showcaseController.ensureLoaded(
+                        source: activeSource,
+                        store: store,
+                        forceRefresh: true
+                    )
+                }
+            }
+        }
+        .background(
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear {
+                        if proxy.size.width > 10 {
+                            containerWidth = proxy.size.width
+                        }
+                        if proxy.safeAreaInsets.top > 10 {
+                            resolvedTopSafeInset = proxy.safeAreaInsets.top
+                        }
+                    }
+                    .onChange(of: proxy.size.width) { newWidth in
+                        if newWidth > 10 {
+                            containerWidth = newWidth
+                        }
+                    }
+                    .onChange(of: proxy.safeAreaInsets.top) { newTop in
+                        if newTop > 10 {
+                            resolvedTopSafeInset = newTop
+                        }
+                    }
+            }
+        )
+        .onAppear {
+            scrollBarController.hideTopEdgeEffectAtRest = true
+            scrollBarController.disableRefreshControlOffset = true
+            scrollBarController.forceExpanded = true
+        }
+    }
+
+    /// iOS 15 兼容模式：顶部悬浮玻璃胶囊按钮常驻不隐藏，下滑时背后平滑淡入通透渐进高斯模糊钟罩
+    private var legacyFloatingShowcaseBody: some View {
+        GeometryReader { outerGeo in
+            let safeTop = Self.effectiveTopSafeInset(from: outerGeo)
+
+            ZStack(alignment: .top) {
+                if showcaseController.isInitialLoading && showcaseController.channels.isEmpty {
+                    showcaseLoadingSkeleton(safeTop: safeTop, screenWidth: outerGeo.size.width)
+                } else if let errorMessage = showcaseController.errorMessage, showcaseController.channels.isEmpty {
+                    showcaseErrorState(message: errorMessage, safeTop: safeTop)
+                } else {
+                    ScrollView(showsIndicators: false) {
+                        VStack(spacing: 0) {
+                            if !showcaseController.heroItems.isEmpty {
+                                ShowcaseHeroCarouselView(
+                                    items: showcaseController.heroItems,
+                                    selection: $heroSelection,
+                                    safeTopInset: safeTop,
+                                    containerWidth: outerGeo.size.width,
+                                    usesNativeNavBar: false,
+                                    onUserInteract: {
+                                        lastManualHeroSwipeAt = Date()
+                                    }
+                                )
+                            } else {
+                                Color.clear.frame(height: 56)
+                            }
+
+                            LazyVStack(spacing: 24) {
+                                ForEach(showcaseController.channels) { section in
+                                    ShowcaseChannelShelfRow(
+                                        section: section,
+                                        source: activeSource,
+                                        store: store
+                                    )
+                                }
+
+                                if !showcaseController.extraCategories.isEmpty, let source = activeSource {
+                                    extraCategoryExplorerSection(
+                                        categories: showcaseController.extraCategories,
+                                        source: source
+                                    )
+                                }
+                            }
+                            .padding(.top, 14)
+                            .padding(.bottom, 20)
+                        }
+                        .background(
+                            ScrollViewAncestorProbe(controller: scrollBarController)
+                        )
+                    }
+                    .coordinateSpace(name: "showcase_scroll")
+                    .ignoresSafeArea(edges: .top)
+                    .refreshable {
+                        await showcaseController.ensureLoaded(
+                            source: activeSource,
+                            store: store,
+                            forceRefresh: true
+                        )
+                    }
+                }
+
+                // 下滑时在常驻按钮背后淡入通透渐进式高斯模糊钟罩
+                ProgressiveTopEdgeBlurView(
+                    featherHeight: 54,
+                    isVisible: scrollBarController.isScrolledPastTop
+                )
+
+                // 常驻悬浮毛玻璃胶囊栏（下滑全程保留，不隐藏留空）
+                floatingGlassTopBar
+                    .padding(.horizontal, 16)
+                    .padding(.top, 6)
+            }
+            .onAppear {
+                resolvedTopSafeInset = safeTop
+                scrollBarController.headerHeight = 96
+                scrollBarController.customRefreshControlOffset = safeTop + 50
+                scrollBarController.disableRefreshControlOffset = false
+                scrollBarController.forceExpanded = true
+            }
+        }
+    }
+
+    // MARK: - 顶部极简悬浮玻璃胶囊栏 & 共享菜单
+
+    private func sourcePickerMenu(isNativeToolbar: Bool) -> some View {
+        let onHeroBackdrop = !isNativeToolbar && !showcaseController.heroItems.isEmpty && !scrollBarController.isScrolledPastTop
         let palette = themePalette
         let fgColor: Color = onHeroBackdrop ? .white : palette.ink
 
-        return CompatGlassEffectContainer(spacing: 10) {
-            HStack(alignment: .center, spacing: 10) {
-                // 左上角：图源徽标切换胶囊（点击展开全图源菜单 + 底部「管理源站」）
-                Menu {
-                    Section("切换在线图源") {
-                        ForEach(store.enabledSources) { src in
-                            Button {
-                                guard store.selectedSourceID != src.id else { return }
-                                store.selectedSourceID = src.id
-                                ShowcaseHaptics.light()
-                            } label: {
-                                Label {
-                                    Text(src.name)
-                                } icon: {
-                                    Image(
-                                        systemName: src.id == activeSource?.id
-                                            ? "checkmark"
-                                            : Self.sourceSymbolName(for: src.kind)
-                                    )
-                                }
-                            }
+        return Menu {
+            Section("切换在线图源") {
+                ForEach(store.enabledSources) { src in
+                    Button {
+                        guard store.selectedSourceID != src.id else { return }
+                        store.selectedSourceID = src.id
+                        ShowcaseHaptics.light()
+                    } label: {
+                        Label {
+                            Text(src.name)
+                        } icon: {
+                            Image(
+                                systemName: src.id == activeSource?.id
+                                    ? "checkmark"
+                                    : Self.sourceSymbolName(for: src.kind)
+                            )
                         }
                     }
+                }
+            }
 
-                    Divider()
+            Divider()
 
+            Button {
+                showingSourceManagerSheet = true
+            } label: {
+                Label("管理源站", systemImage: "puzzlepiece.extension")
+            }
+        } label: {
+            if isNativeToolbar {
+                HStack(spacing: 6) {
+                    ShowcaseSourceBadgeIcon(kind: activeSource?.kind ?? .demo, size: 20)
+                    Text(activeSource?.name ?? "选择图源")
+                        .font(.system(size: 14, weight: .bold))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .bold))
+                        .opacity(0.75)
+                }
+                .padding(.horizontal, 2)
+            } else {
+                HStack(spacing: 7) {
+                    ShowcaseSourceBadgeIcon(kind: activeSource?.kind ?? .demo, size: 22)
+
+                    Text(activeSource?.name ?? "选择图源")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(fgColor)
+                        .lineLimit(1)
+
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(fgColor.opacity(0.78))
+                }
+                .padding(.leading, 7)
+                .padding(.trailing, 12)
+                .frame(height: 36)
+                .showcaseFloatingPillSurface(onHeroBackdrop: onHeroBackdrop, palette: palette)
+            }
+        }
+        .accessibilityLabel("当前图源 \(activeSource?.name ?? "无")，点击切换或管理源站")
+    }
+
+    private func moreOptionsMenu(isNativeToolbar: Bool) -> some View {
+        let onHeroBackdrop = !isNativeToolbar && !showcaseController.heroItems.isEmpty && !scrollBarController.isScrolledPastTop
+        let palette = themePalette
+        let fgColor: Color = onHeroBackdrop ? .white : palette.ink
+
+        return Menu {
+            Section("发现页视图排布") {
+                ForEach(DiscoverLayoutStyle.allCases) { style in
                     Button {
-                        showingSourceManagerSheet = true
+                        guard store.discoverLayoutStyle != style else { return }
+                        withAnimation(.easeInOut(duration: 0.22)) {
+                            store.discoverLayoutStyle = style
+                        }
+                        ShowcaseHaptics.light()
                     } label: {
-                        Label("管理源站", systemImage: "puzzlepiece.extension")
+                        Label {
+                            Text(style.displayName)
+                        } icon: {
+                            Image(systemName: store.discoverLayoutStyle == style ? "checkmark" : style.iconName)
+                        }
+                    }
+                }
+            }
+
+            Section("频道与源站") {
+                Button {
+                    Task {
+                        await showcaseController.ensureLoaded(
+                            source: activeSource,
+                            store: store,
+                            forceRefresh: true
+                        )
                     }
                 } label: {
-                    HStack(spacing: 7) {
-                        ShowcaseSourceBadgeIcon(kind: activeSource?.kind ?? .demo, size: 22)
-
-                        Text(activeSource?.name ?? "选择图源")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(fgColor)
-                            .lineLimit(1)
-
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(fgColor.opacity(0.78))
-                    }
-                    .padding(.leading, 7)
-                    .padding(.trailing, 12)
-                    .frame(height: 36)
-                    .showcaseFloatingPillSurface(onHeroBackdrop: onHeroBackdrop, palette: palette)
+                    Label("刷新全部频道", systemImage: "arrow.clockwise")
                 }
-                .accessibilityLabel("当前图源 \(activeSource?.name ?? "无")，点击切换或管理源站")
 
-                Spacer(minLength: 8)
-
-                // 右上角：圆形搜索按钮 + 圆形更多操作菜单按钮
-                HStack(spacing: 8) {
-                    NavigationLink(
-                        destination: MangaSearchView(
-                            initialQuery: "",
-                            initialSourceID: activeSource?.id,
-                            suggestedTags: suggestedSearchTags,
-                            autoSubmit: false
-                        )
-                    ) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 15.5, weight: .semibold))
-                            .foregroundStyle(fgColor)
-                            .frame(width: 36, height: 36)
-                            .showcaseFloatingCircleSurface(onHeroBackdrop: onHeroBackdrop, palette: palette)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("搜索漫画")
-
-                    Menu {
-                        Section("发现页视图排布") {
-                            ForEach(DiscoverLayoutStyle.allCases) { style in
-                                Button {
-                                    guard store.discoverLayoutStyle != style else { return }
-                                    withAnimation(.easeInOut(duration: 0.22)) {
-                                        store.discoverLayoutStyle = style
-                                    }
-                                    ShowcaseHaptics.light()
-                                } label: {
-                                    Label {
-                                        Text(style.displayName)
-                                    } icon: {
-                                        Image(systemName: store.discoverLayoutStyle == style ? "checkmark" : style.iconName)
-                                    }
-                                }
-                            }
-                        }
-
-                        Section("频道与源站") {
-                            Button {
-                                Task {
-                                    await showcaseController.ensureLoaded(
-                                        source: activeSource,
-                                        store: store,
-                                        forceRefresh: true
-                                    )
-                                }
-                            } label: {
-                                Label("刷新全部频道", systemImage: "arrow.clockwise")
-                            }
-
-                            Button {
-                                showingSourceManagerSheet = true
-                            } label: {
-                                Label("管理源站", systemImage: "puzzlepiece.extension")
-                            }
-                        }
-
-                        Divider()
-
-                        Button {
-                            showingSettingsSheet = true
-                        } label: {
-                            Label("全局设置", systemImage: "gearshape")
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 15.5, weight: .bold))
-                            .foregroundStyle(fgColor)
-                            .frame(width: 36, height: 36)
-                            .showcaseFloatingCircleSurface(onHeroBackdrop: onHeroBackdrop, palette: palette)
-                    }
-                    .accessibilityLabel("视图样式与更多选项")
+                Button {
+                    showingSourceManagerSheet = true
+                } label: {
+                    Label("管理源站", systemImage: "puzzlepiece.extension")
                 }
+            }
+
+            Divider()
+
+            Button {
+                showingSettingsSheet = true
+            } label: {
+                Label("全局设置", systemImage: "gearshape")
+            }
+        } label: {
+            if isNativeToolbar {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 15, weight: .bold))
+            } else {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 15.5, weight: .bold))
+                    .foregroundStyle(fgColor)
+                    .frame(width: 36, height: 36)
+                    .showcaseFloatingCircleSurface(onHeroBackdrop: onHeroBackdrop, palette: palette)
+            }
+        }
+        .accessibilityLabel("视图样式与更多选项")
+    }
+
+    private var floatingGlassTopBar: some View {
+        let onHeroBackdrop = !showcaseController.heroItems.isEmpty && !scrollBarController.isScrolledPastTop
+        let palette = themePalette
+        let fgColor: Color = onHeroBackdrop ? .white : palette.ink
+
+        return HStack(alignment: .center, spacing: 10) {
+            sourcePickerMenu(isNativeToolbar: false)
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 8) {
+                NavigationLink(
+                    destination: MangaSearchView(
+                        initialQuery: "",
+                        initialSourceID: activeSource?.id,
+                        suggestedTags: suggestedSearchTags,
+                        autoSubmit: false
+                    )
+                ) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 15.5, weight: .semibold))
+                        .foregroundStyle(fgColor)
+                        .frame(width: 36, height: 36)
+                        .showcaseFloatingCircleSurface(onHeroBackdrop: onHeroBackdrop, palette: palette)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("搜索漫画")
+
+                moreOptionsMenu(isNativeToolbar: false)
             }
         }
     }
@@ -778,6 +920,7 @@ private struct ShowcaseHeroCarouselView: View {
     @Binding var selection: Int
     let safeTopInset: CGFloat
     let containerWidth: CGFloat
+    let usesNativeNavBar: Bool
     let onUserInteract: () -> Void
 
     private let baseVisibleHeight: CGFloat = 418
@@ -785,13 +928,18 @@ private struct ShowcaseHeroCarouselView: View {
     var body: some View {
         let palette = AppTheme.palette(for: visualTheme)
         let isDark = (colorScheme == .dark)
-        let totalBaseHeight = baseVisibleHeight + safeTopInset
+        // 原生导航栏下，safeTopInset = 状态栏 + 导航栏高度，因此布局占位减去导航栏约 44pt 使总巨幕高度保持约 477pt 一致
+        let layoutHeight: CGFloat = usesNativeNavBar ? 374 : (baseVisibleHeight + safeTopInset)
+        let fullVisualHeight: CGFloat = usesNativeNavBar ? (layoutHeight + safeTopInset) : layoutHeight
 
         GeometryReader { geo in
-            let minY = geo.frame(in: .named("showcase_scroll")).minY
-            // ScrollView 已 ignoresSafeArea(.top)：静止时 minY == 0，向下拉动时 minY > 0 实时拉伸并钉死物理顶缘 y = 0
-            let pullDownOvershoot = max(0, minY)
-            let renderHeight = totalBaseHeight + pullDownOvershoot
+            let pullDownOvershoot: CGFloat = usesNativeNavBar
+                ? max(0, geo.frame(in: .global).minY - safeTopInset)
+                : max(0, geo.frame(in: .named("showcase_scroll")).minY)
+            let renderHeight = fullVisualHeight + pullDownOvershoot
+            let verticalOffset = usesNativeNavBar
+                ? -(safeTopInset + pullDownOvershoot)
+                : -pullDownOvershoot
 
             ZStack(alignment: .bottom) {
                 TabView(selection: $selection) {
@@ -827,7 +975,7 @@ private struct ShowcaseHeroCarouselView: View {
                         startPoint: .top,
                         endPoint: .bottom
                     )
-                    .frame(height: safeTopInset + 68)
+                    .frame(height: safeTopInset + (usesNativeNavBar ? 28 : 68))
 
                     Spacer(minLength: 0)
                 }
@@ -861,9 +1009,9 @@ private struct ShowcaseHeroCarouselView: View {
                 }
             }
             .frame(width: max(1, containerWidth), height: renderHeight)
-            .offset(y: -pullDownOvershoot)
+            .offset(y: verticalOffset)
         }
-        .frame(height: totalBaseHeight)
+        .frame(height: layoutHeight)
     }
 }
 
@@ -1162,7 +1310,6 @@ struct DiscoverCategoryFullFeedView: View {
     @State private var isLoading: Bool = false
     @State private var isLoadingMore: Bool = false
     @State private var errorMessage: String?
-    @State private var feedLayoutStyle: DiscoverLayoutStyle = .classicGrid
 
     @State private var showingJumpSheet: Bool = false
     @State private var jumpTargetPageInput: String = "1"
@@ -1224,7 +1371,7 @@ struct DiscoverCategoryFullFeedView: View {
                             .id("category_feed_top_anchor")
 
                         DiscoverLayoutCollectionView(
-                            style: feedLayoutStyle,
+                            style: store.discoverCategoryFeedLayoutStyle,
                             mangas: mangas,
                             store: store,
                             isMixedCategoryFeed: isMixedCategoryFeed
@@ -1249,59 +1396,65 @@ struct DiscoverCategoryFullFeedView: View {
             .navigationTitle(category.title)
             .navigationBarTitleDisplayMode(.inline)
             .compatNavigationBarHidden(false)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 8) {
-                        Button {
-                            jumpTargetPageInput = "\(currentPage)"
-                            showingJumpSheet = true
-                        } label: {
+            .compatSplitTrailingToolbar(
+                first: {
+                    Button {
+                        jumpTargetPageInput = "\(currentPage)"
+                        showingJumpSheet = true
+                    } label: {
+                        if AppDesignStyle.usesLiquidGlass {
+                            Text("P.\(currentPage)")
+                                .font(.system(size: 13.5, weight: .bold).monospacedDigit())
+                                .padding(.horizontal, 4)
+                        } else {
                             Text("P.\(currentPage)")
                                 .font(.caption.weight(.bold).monospacedDigit())
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
                                 .themeChipBackground(isSelected: false)
                         }
-                        .buttonStyle(.plain)
-
-                        Menu {
-                            Section("本页视图排布") {
-                                ForEach(availableSubStyles) { style in
-                                    Button {
-                                        withAnimation(.easeInOut(duration: 0.2)) {
-                                            feedLayoutStyle = style
-                                        }
-                                        ShowcaseHaptics.light()
-                                    } label: {
-                                        Label {
-                                            Text(style.displayName)
-                                        } icon: {
-                                            Image(systemName: feedLayoutStyle == style ? "checkmark" : style.iconName)
-                                        }
-                                    }
-                                }
-                            }
-
-                            Section("翻页模式") {
-                                ForEach(DiscoverPaginationMode.allCases) { mode in
-                                    Button {
-                                        store.discoverPaginationMode = mode
-                                    } label: {
-                                        Label {
-                                            Text(mode.displayName)
-                                        } icon: {
-                                            Image(systemName: store.discoverPaginationMode == mode ? "checkmark" : mode.iconName)
-                                        }
-                                    }
-                                }
-                            }
-                        } label: {
-                            Image(systemName: feedLayoutStyle.iconName)
-                                .font(.system(size: 15, weight: .semibold))
-                        }
                     }
+                    .accessibilityLabel("当前第 \(currentPage) 页，点击跳页")
+                },
+                second: {
+                    Menu {
+                        Section("本页视图排布") {
+                            ForEach(availableSubStyles) { style in
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.2)) {
+                                        store.discoverCategoryFeedLayoutStyle = style
+                                    }
+                                    ShowcaseHaptics.light()
+                                } label: {
+                                    Label {
+                                        Text(style.displayName)
+                                    } icon: {
+                                        Image(systemName: store.discoverCategoryFeedLayoutStyle == style ? "checkmark" : style.iconName)
+                                    }
+                                }
+                            }
+                        }
+
+                        Section("翻页模式") {
+                            ForEach(DiscoverPaginationMode.allCases) { mode in
+                                Button {
+                                    store.discoverPaginationMode = mode
+                                } label: {
+                                    Label {
+                                        Text(mode.displayName)
+                                    } icon: {
+                                        Image(systemName: store.discoverPaginationMode == mode ? "checkmark" : mode.iconName)
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        Image(systemName: store.discoverCategoryFeedLayoutStyle.iconName)
+                            .font(.system(size: 15, weight: .semibold))
+                    }
+                    .accessibilityLabel("切换本页排布与翻页模式")
                 }
-            }
+            )
             .sheet(isPresented: $showingJumpSheet) {
                 categoryJumpSheet(scrollProxy: scrollProxy)
             }

@@ -212,6 +212,7 @@ public struct OfflineDownloadsView: View {
                 .themeListRowSurface(store.appVisualTheme)
             }
         }
+        .compatTopScrollEdgeSoftEffect()
         .compatScrollContentBackgroundHidden()
         .background(ArchivePageBackground())
         .navigationTitle("离线缓存管理")

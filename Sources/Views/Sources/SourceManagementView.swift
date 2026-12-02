@@ -81,6 +81,7 @@ public struct SourceManagementView: View {
                 }
                 .themeListRowSurface(store.appVisualTheme)
             }
+            .compatTopScrollEdgeSoftEffect()
             .compatScrollContentBackgroundHidden()
             .background(ArchivePageBackground())
             .navigationTitle("在线源")

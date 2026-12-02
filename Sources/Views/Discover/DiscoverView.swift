@@ -135,9 +135,9 @@ public struct DiscoverView: View {
                         showcaseController: showcaseController,
                         activeSource: activeSource
                     )
-                    .navigationTitle(activeSource?.name ?? "发现")
+                    .navigationTitle("")
                     .navigationBarTitleDisplayMode(.inline)
-                    .compatNavigationBarHidden(true)
+                    .compatNavigationBarHidden(!AppDesignStyle.usesLiquidGlass)
                     .background(ArchivePageBackground())
                     .onAppear {
                         if store.selectedSourceID.isEmpty, let first = store.enabledSources.first {

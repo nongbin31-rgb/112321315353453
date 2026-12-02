@@ -59,6 +59,7 @@ public struct TranslationSettingsView: View {
             behaviorAndCacheSection
                 .themeListRowSurface(activeTheme)
         }
+        .compatTopScrollEdgeSoftEffect()
         .compatScrollContentBackgroundHidden()
         .background(ArchivePageBackground().environment(\.appVisualTheme, activeTheme))
         .tint(activeTheme.isArchive ? palette.ink : .accentColor)

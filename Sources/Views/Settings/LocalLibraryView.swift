@@ -152,6 +152,7 @@ public struct LocalLibraryView: View {
                 .themeListRowSurface(store.appVisualTheme)
             }
         }
+        .compatTopScrollEdgeSoftEffect()
         .compatScrollContentBackgroundHidden()
         .background(ArchivePageBackground())
         .navigationTitle("本地漫画库")

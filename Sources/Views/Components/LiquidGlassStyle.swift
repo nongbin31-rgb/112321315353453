@@ -325,6 +325,79 @@ public extension View {
         #endif
     }
 
+    /// 跨版本将右上角两枚按钮拆分为独立玻璃气泡（iOS 26 通过 ToolbarSpacer(.fixed) 物理分隔，iOS 15 零歧义编译）
+    @ViewBuilder
+    func compatSplitTrailingToolbar<First: View, Second: View>(
+        @ViewBuilder first: @escaping () -> First,
+        @ViewBuilder second: @escaping () -> Second
+    ) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *), AppDesignStyle.usesLiquidGlass {
+            self.toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    first()
+                }
+                ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                ToolbarItem(placement: .topBarTrailing) {
+                    second()
+                }
+            }
+        } else {
+            self.toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    first()
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    second()
+                }
+            }
+        }
+        #else
+        self.toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                first()
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                second()
+            }
+        }
+        #endif
+    }
+
+    /// 跨版本左侧 1 枚 + 右侧 2 枚独立分隔工具栏（用于沉浸橱窗原生 Liquid Glass 顶栏）
+    @ViewBuilder
+    func compatSplitLeadingAndTrailingToolbar<Leading: View, First: View, Second: View>(
+        enabled: Bool,
+        @ViewBuilder leading: @escaping () -> Leading,
+        @ViewBuilder trailingFirst: @escaping () -> First,
+        @ViewBuilder trailingSecond: @escaping () -> Second
+    ) -> some View {
+        if enabled {
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *) {
+                self.toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        leading()
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        trailingFirst()
+                    }
+                    ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                    ToolbarItem(placement: .topBarTrailing) {
+                        trailingSecond()
+                    }
+                }
+            } else {
+                self
+            }
+            #else
+            self
+            #endif
+        } else {
+            self
+        }
+    }
+
     /// 兼容 iOS 16+ 的 toolbar(.hidden/.visible, for: .navigationBar)
     @ViewBuilder
     func compatNavigationBarHidden(_ hidden: Bool) -> some View {

@@ -158,6 +158,7 @@ struct BookshelfGroupPickerSheet: View {
                     Text("快捷新建分组")
                 }
             }
+            .compatTopScrollEdgeSoftEffect()
             .navigationTitle(context.navigationTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -310,6 +311,7 @@ struct BookshelfGroupManagerSheet: View {
                     Text("删除分组仅解除分类归属，不会删除书架中的漫画本身；一本漫画可同时属于多个分组。")
                 }
             }
+            .compatTopScrollEdgeSoftEffect()
             .navigationTitle("管理书架分组")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

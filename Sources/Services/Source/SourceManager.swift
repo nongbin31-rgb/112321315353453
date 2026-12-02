@@ -118,6 +118,19 @@ public final class AppStore: ObservableObject {
     @Published public var discoverLayoutStyle: DiscoverLayoutStyle = .classicGrid {
         didSet { save(discoverLayoutStyle, key: Keys.discoverLayoutStyle) }
     }
+    /// 沉浸橱窗点击「更多 >」进入二级分类全量页时的持久化视图排布偏好
+    @Published public var discoverCategoryFeedLayoutStyle: DiscoverLayoutStyle = .classicGrid {
+        didSet {
+            let safe: DiscoverLayoutStyle = (discoverCategoryFeedLayoutStyle == .immersiveShowcase)
+                ? .classicGrid
+                : discoverCategoryFeedLayoutStyle
+            if discoverCategoryFeedLayoutStyle != safe {
+                discoverCategoryFeedLayoutStyle = safe
+                return
+            }
+            save(safe, key: Keys.discoverCategoryFeedLayoutStyle)
+        }
+    }
     @Published public var bookshelfLayoutStyle: BookshelfLayoutStyle = .focusShelf {
         didSet { save(bookshelfLayoutStyle, key: Keys.bookshelfLayoutStyle) }
     }
@@ -207,6 +220,7 @@ public final class AppStore: ObservableObject {
         static let dailyReadingStats = "keda_online_daily_reading_stats_v1"
         static let discoverPaginationMode = "keda_online_discover_pagination_mode_v1"
         static let discoverLayoutStyle = "keda_online_discover_layout_style_v1"
+        static let discoverCategoryFeedLayoutStyle = "keda_online_discover_category_feed_layout_style_v1"
         static let bookshelfLayoutStyle = "keda_online_bookshelf_layout_style_v1"
         static let bookshelfSortOrder = "keda_online_bookshelf_sort_order_v1"
         static let bookshelfGeekMatrixShowTitles = "keda_online_bookshelf_matrix_titles_v1"
@@ -354,6 +368,8 @@ public final class AppStore: ObservableObject {
         self.dailyReadingStats = load(key: Keys.dailyReadingStats) ?? [:]
         self.discoverPaginationMode = load(key: Keys.discoverPaginationMode) ?? .pageByPage
         self.discoverLayoutStyle = load(key: Keys.discoverLayoutStyle) ?? .classicGrid
+        let savedCategoryLayout: DiscoverLayoutStyle = load(key: Keys.discoverCategoryFeedLayoutStyle) ?? .classicGrid
+        self.discoverCategoryFeedLayoutStyle = (savedCategoryLayout == .immersiveShowcase) ? .classicGrid : savedCategoryLayout
         self.bookshelfLayoutStyle = load(key: Keys.bookshelfLayoutStyle) ?? .focusShelf
         self.bookshelfSortOrder = load(key: Keys.bookshelfSortOrder) ?? .recentRead
         self.bookshelfGeekMatrixShowTitles = load(key: Keys.bookshelfGeekMatrixShowTitles) ?? true

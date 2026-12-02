@@ -599,6 +599,7 @@ public struct MangaSearchView: View {
 
                     singlePaginationBar(scrollProxy: scrollProxy)
                 }
+                .compatTopScrollEdgeSoftEffect()
                 .compatScrollDismissesKeyboard()
                 .refreshable {
                     await performSingleSearchAsync(page: 1, isLoadMore: false, forceRefresh: true, scrollProxy: scrollProxy)
@@ -693,6 +694,7 @@ public struct MangaSearchView: View {
                         aggregateGroupedBody(scrollProxy: scrollProxy)
                     }
                 }
+                .compatTopScrollEdgeSoftEffect()
                 .compatScrollDismissesKeyboard()
                 .refreshable {
                     await performAggregateSearchAsync(forceRefresh: true, scrollProxy: scrollProxy)
