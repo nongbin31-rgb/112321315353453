@@ -247,6 +247,7 @@ struct ReaderActiveProgressBar: View {
     let onScrubChanged: (Double) -> Void
     let onSpeedChanged: (ReaderScrubSpeed) -> Void
     let onScrubEnd: (Int) -> Void
+    var onQuickReturnAnchor: ((Int) -> Void)? = nil
 
     private var activeFraction: Double {
         let maxIdx = Double(max(totalPages - 1, 1))
@@ -330,7 +331,8 @@ struct ReaderActiveProgressBar: View {
                 onScrubBegin: onScrubBegin,
                 onScrubChanged: onScrubChanged,
                 onSpeedChanged: onSpeedChanged,
-                onScrubEnd: onScrubEnd
+                onScrubEnd: onScrubEnd,
+                onQuickReturnAnchor: onQuickReturnAnchor
             )
         }
     }
@@ -388,6 +390,7 @@ struct ReaderMicroCapsuleActiveBar: View {
     let onScrubChanged: (Double) -> Void
     let onSpeedChanged: (ReaderScrubSpeed) -> Void
     let onScrubEnd: (Int) -> Void
+    var onQuickReturnAnchor: ((Int) -> Void)? = nil
 
     @State private var isDragging = false
     @State private var lastTranslationX: CGFloat = 0
@@ -448,7 +451,11 @@ struct ReaderMicroCapsuleActiveBar: View {
 
                 if let anchor = originAnchorIndex, abs(displayedPageIndex - anchor) > 4 {
                     Button {
-                        onScrubEnd(anchor)
+                        if let onQuickReturnAnchor {
+                            onQuickReturnAnchor(anchor)
+                        } else {
+                            onScrubEnd(anchor)
+                        }
                     } label: {
                         HStack(spacing: 3) {
                             Image(systemName: "arrow.uturn.backward")
@@ -721,21 +728,22 @@ struct ReaderScrubberTrackBar: View {
             .highPriorityGesture(
                 DragGesture(minimumDistance: 0, coordinateSpace: .local)
                     .onChanged { value in
-                        let currentRatio = CGFloat(Double(currentPageIndex) / Double(maxIndex))
+                        let baseFraction = activeFraction
+                        let currentRatio = CGFloat(baseFraction / Double(maxIndex))
                         let currentVisual = isRightToLeft ? (1.0 - currentRatio) : currentRatio
                         let restThumbCenterX = thumbRadius + currentVisual * usableWidth
 
                         let nextFraction: Double
                         if !isDragging {
                             feedbackGenerator.prepare()
-                            lastHapticPageIndex = currentPageIndex
+                            lastHapticPageIndex = Int(baseFraction.rounded())
                             isDragging = true
                             lastTranslationX = value.translation.width
                             activeSpeed = .fast
                             onSpeedChanged?(.fast)
 
                             if abs(value.startLocation.x - restThumbCenterX) <= 26 {
-                                nextFraction = Double(currentPageIndex)
+                                nextFraction = baseFraction
                             } else {
                                 nextFraction = fractionForTouchX(
                                     value.location.x,
@@ -782,7 +790,7 @@ struct ReaderScrubberTrackBar: View {
                         onScrubChanged(nextFraction)
                     }
                     .onEnded { _ in
-                        let finalFraction = isDragging ? trackedFraction : Double(currentPageIndex)
+                        let finalFraction = isDragging ? trackedFraction : activeFraction
                         let finalIndex = min(max(Int(finalFraction.rounded()), 0), max(totalPages - 1, 0))
                         isDragging = false
                         lastTranslationX = 0
@@ -884,17 +892,21 @@ private struct ReaderForeEdgeActiveBar: View {
                 .highPriorityGesture(
                     DragGesture(minimumDistance: 0, coordinateSpace: .local)
                         .onChanged { value in
+                            let baseFraction = activeFraction
                             let nextFraction: Double
                             if !isDragging {
                                 let clamped = min(max(value.location.x / width, 0), 1)
                                 let logical = isRightToLeft ? (1.0 - clamped) : clamped
                                 let tappedFraction = min(max(Double(logical) * Double(maxIndex), 0), Double(maxIndex))
+                                let restVisual = isRightToLeft ? (1.0 - baseFraction / Double(maxIndex)) : (baseFraction / Double(maxIndex))
+                                let restCenterX = CGFloat(restVisual) * width
+                                let startFraction = abs(value.startLocation.x - restCenterX) <= 22 ? baseFraction : tappedFraction
                                 feedbackGenerator.prepare()
-                                lastHapticPageIndex = currentPageIndex
+                                lastHapticPageIndex = Int(startFraction.rounded())
                                 isDragging = true
                                 lastTranslationX = value.translation.width
-                                trackedFraction = tappedFraction
-                                nextFraction = tappedFraction
+                                trackedFraction = startFraction
+                                nextFraction = startFraction
                                 onScrubBegin(nextFraction)
                             } else {
                                 let liftDistance = -value.translation.height
@@ -919,7 +931,7 @@ private struct ReaderForeEdgeActiveBar: View {
                             onScrubChanged(nextFraction)
                         }
                         .onEnded { _ in
-                            let finalFraction = isDragging ? trackedFraction : Double(currentPageIndex)
+                            let finalFraction = isDragging ? trackedFraction : activeFraction
                             let finalIndex = min(max(Int(finalFraction.rounded()), 0), max(totalPages - 1, 0))
                             isDragging = false
                             lastTranslationX = 0
@@ -1047,10 +1059,11 @@ private struct ReaderVernierDialActiveBar: View {
                     DragGesture(minimumDistance: 0, coordinateSpace: .local)
                         .onChanged { value in
                             if !isDragging {
+                                let baseFraction = activeFraction
                                 feedbackGenerator.prepare()
-                                lastHapticPageIndex = currentPageIndex
+                                lastHapticPageIndex = Int(baseFraction.rounded())
                                 isDragging = true
-                                dragStartFraction = Double(currentPageIndex)
+                                dragStartFraction = baseFraction
                                 trackedFraction = dragStartFraction
                                 onScrubBegin(dragStartFraction)
                             } else {
@@ -1068,7 +1081,7 @@ private struct ReaderVernierDialActiveBar: View {
                             }
                         }
                         .onEnded { _ in
-                            let finalFraction = isDragging ? trackedFraction : Double(currentPageIndex)
+                            let finalFraction = isDragging ? trackedFraction : activeFraction
                             let finalIndex = min(max(Int(finalFraction.rounded()), 0), max(totalPages - 1, 0))
                             isDragging = false
                             lastHapticPageIndex = nil
@@ -1198,18 +1211,20 @@ private struct ReaderHeatmapActiveBar: View {
                     .highPriorityGesture(
                         DragGesture(minimumDistance: 0, coordinateSpace: .local)
                             .onChanged { value in
+                                let baseFraction = activeFraction
                                 let next: Double
                                 if !isDragging {
                                     let clampedX = min(max(value.location.x - thumbRadius, 0), usableWidth)
                                     let vRatio = clampedX / usableWidth
                                     let lRatio = isRightToLeft ? (1.0 - vRatio) : vRatio
                                     let tapped = min(max(Double(lRatio) * Double(maxIndex), 0), Double(maxIndex))
+                                    let startFraction = abs(value.startLocation.x - thumbCenterX) <= 24 ? baseFraction : tapped
                                     feedbackGenerator.prepare()
-                                    lastHapticPageIndex = currentPageIndex
+                                    lastHapticPageIndex = Int(startFraction.rounded())
                                     isDragging = true
                                     lastTranslationX = value.translation.width
-                                    trackedFraction = tapped
-                                    next = tapped
+                                    trackedFraction = startFraction
+                                    next = startFraction
                                     onScrubBegin(next)
                                 } else {
                                     let liftDistance = -value.translation.height
@@ -1234,7 +1249,7 @@ private struct ReaderHeatmapActiveBar: View {
                                 onScrubChanged(next)
                             }
                             .onEnded { _ in
-                                let finalFraction = isDragging ? trackedFraction : Double(currentPageIndex)
+                                let finalFraction = isDragging ? trackedFraction : activeFraction
                                 let finalIndex = min(max(Int(finalFraction.rounded()), 0), max(totalPages - 1, 0))
                                 isDragging = false
                                 lastTranslationX = 0
@@ -1661,7 +1676,7 @@ struct ReaderAmbientProgressOverlay: View {
 
 // MARK: - 3. 全屏微弧扇面预览蒙层
 
-/// 拖动进度条时展开的全屏预览浮层（半透暗幕 + 顶部精细调速提示 + 居中高清预映/页码胶囊 + 微弧扇面缩略图卡片流）
+/// 拖动进度条时展开的全屏预览浮层（半透暗幕 + 顶部精细调速/悬停引导 + 居中可点击高清预映 + 可滑选微弧扇面缩略图卡片流）
 struct ReaderScrubberPreviewOverlay: View {
     let pages: [MangaPage]
     let scrubFraction: Double
@@ -1671,13 +1686,29 @@ struct ReaderScrubberPreviewOverlay: View {
     let upscalerConfig: ImageUpscalerConfig
     let enableUpscaler: Bool
     let bottomReservedHeight: CGFloat
+    var topSafeAreaInset: CGFloat = 0
     var progressStyle: ReaderProgressStyle = .edgeDock
     var scrubSpeed: ReaderScrubSpeed = .fast
+    var isActivelyDragging: Bool = true
+    var onSelectFraction: ((Double) -> Void)? = nil
+    var onConfirmJump: ((Int) -> Void)? = nil
+    var onDismissPreview: (() -> Void)? = nil
     @ObservedObject var thumbnailStore: ReaderThumbnailStore
+
+    @State private var isDraggingStrip = false
+    @State private var stripDragStartFraction: Double = 0
+    @State private var lastStripHapticIndex: Int? = nil
+    private let selectionFeedback = UISelectionFeedbackGenerator()
+    private let impactFeedback = UIImpactFeedbackGenerator(style: .light)
 
     private var targetIndex: Int {
         guard !pages.isEmpty else { return 0 }
         return min(max(Int(scrubFraction.rounded()), 0), pages.count - 1)
+    }
+
+    private func confirmJump(to index: Int) {
+        impactFeedback.impactOccurred()
+        onConfirmJump?(index)
     }
 
     var body: some View {
@@ -1688,41 +1719,34 @@ struct ReaderScrubberPreviewOverlay: View {
                 : min(max(geo.size.width * 0.275, 90), 118)
             let cardHeight = cardWidth * 1.40
             let stripHeight = cardHeight + 48
+            let topPad = max(topSafeAreaInset, isLandscape ? 12 : 20) + 10
 
             ZStack {
                 LinearGradient(
                     colors: [
-                        Color.black.opacity(0.46),
-                        Color.black.opacity(0.62),
-                        Color.black.opacity(0.84)
+                        Color.black.opacity(0.48),
+                        Color.black.opacity(0.64),
+                        Color.black.opacity(0.86)
                     ],
                     startPoint: .top,
                     endPoint: .bottom
                 )
                 .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    guard !isActivelyDragging else { return }
+                    onDismissPreview?()
+                }
 
                 VStack(spacing: 0) {
-                    if progressStyle == .edgeDock {
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(scrubSpeed.indicatorColor)
-                                .frame(width: 6, height: 6)
-                            Text(scrubSpeed.label)
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(.white)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 5.5)
-                        .background(Color.black.opacity(0.76), in: Capsule())
-                        .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.7))
-                        .padding(.top, isLandscape ? 16 : 62)
-                    }
+                    topGuideBar(isLandscape: isLandscape)
+                        .padding(.top, topPad)
 
-                    Spacer(minLength: 14)
+                    Spacer(minLength: 12)
 
                     centerPreviewHUD(availableSize: geo.size, isLandscape: isLandscape)
 
-                    Spacer(minLength: isLandscape ? 10 : 20)
+                    Spacer(minLength: isLandscape ? 10 : 18)
 
                     arcThumbnailStrip(
                         containerWidth: geo.size.width,
@@ -1734,7 +1758,60 @@ struct ReaderScrubberPreviewOverlay: View {
                 }
             }
         }
-        .allowsHitTesting(false)
+        .allowsHitTesting(!isActivelyDragging)
+    }
+
+    @ViewBuilder
+    private func topGuideBar(isLandscape: Bool) -> some View {
+        if isActivelyDragging {
+            if progressStyle == .edgeDock || progressStyle == .microCapsule {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(scrubSpeed.indicatorColor)
+                        .frame(width: 6, height: 6)
+                    Text(scrubSpeed.label)
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.white)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5.5)
+                .background(Color.black.opacity(0.76), in: Capsule())
+                .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.7))
+            }
+        } else {
+            ZStack {
+                HStack(spacing: 6) {
+                    Image(systemName: "hand.tap.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.90))
+                    Text("滑选页面 · 点击卡片直达")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.white)
+                }
+                .padding(.horizontal, 13)
+                .padding(.vertical, 6.5)
+                .liquidGlassCapsule()
+                .environment(\.colorScheme, .dark)
+
+                HStack {
+                    Spacer()
+                    Button {
+                        onDismissPreview?()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 34, height: 34)
+                            .liquidGlassCircle(interactive: true)
+                            .environment(\.colorScheme, .dark)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("取消选页预览")
+                }
+                .padding(.horizontal, 18)
+            }
+            .transition(.opacity)
+        }
     }
 
     @ViewBuilder
@@ -1752,31 +1829,113 @@ struct ReaderScrubberPreviewOverlay: View {
             let isHoverLoading = thumbnailStore.isInFlight(for: page.imageURL)
 
             VStack(spacing: isLandscape ? 8 : 14) {
-                if let stripFrames, stripFrames.count >= 3 {
-                    longStripFilmstripPreview(
-                        frames: Array(stripFrames.prefix(3)),
-                        availableSize: availableSize,
-                        isLandscape: isLandscape
-                    )
-                } else if let thumb {
-                    let maxPreviewHeight: CGFloat = isLandscape
-                        ? max(96, availableSize.height * 0.30)
-                        : min(230, availableSize.height * 0.27)
-                    let aspect = thumb.size.height > 0 ? (thumb.size.width / thumb.size.height) : 0.71
-                    let previewHeight = maxPreviewHeight
-                    let previewWidth = min(availableSize.width * 0.56, previewHeight * aspect)
+                Button {
+                    guard !isActivelyDragging else { return }
+                    confirmJump(to: targetIndex)
+                } label: {
+                    ZStack(alignment: .bottom) {
+                        if let stripFrames, stripFrames.count >= 3 {
+                            longStripFilmstripPreview(
+                                frames: Array(stripFrames.prefix(3)),
+                                availableSize: availableSize,
+                                isLandscape: isLandscape
+                            )
+                        } else if let thumb {
+                            let maxPreviewHeight: CGFloat = isLandscape
+                                ? max(96, availableSize.height * 0.30)
+                                : min(236, availableSize.height * 0.28)
+                            let aspect = thumb.size.height > 0 ? (thumb.size.width / thumb.size.height) : 0.71
+                            let previewHeight = maxPreviewHeight
+                            let previewWidth = min(availableSize.width * 0.56, previewHeight * aspect)
 
-                    Image(uiImage: thumb)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: max(90, previewWidth), height: previewHeight)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(Color.white.opacity(0.32), lineWidth: 1.2)
-                        )
-                        .shadow(color: .black.opacity(0.55), radius: 16, y: 8)
+                            Image(uiImage: thumb)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: max(96, previewWidth), height: previewHeight)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .stroke(
+                                            isActivelyDragging ? Color.white.opacity(0.32) : Color.white.opacity(0.62),
+                                            lineWidth: isActivelyDragging ? 1.2 : 1.6
+                                        )
+                                )
+                                .shadow(color: .black.opacity(0.55), radius: 16, y: 8)
+                        } else {
+                            let placeholderHeight: CGFloat = isLandscape
+                                ? max(96, availableSize.height * 0.30)
+                                : min(216, availableSize.height * 0.25)
+                            let placeholderWidth = min(availableSize.width * 0.48, placeholderHeight * 0.71)
+
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [Color(white: 0.22), Color(white: 0.13)],
+                                            startPoint: .top,
+                                            endPoint: .bottom
+                                        )
+                                    )
+
+                                VStack(spacing: 10) {
+                                    Text("P.\(targetIndex + 1)")
+                                        .font(.system(size: isLandscape ? 22 : 28, weight: .bold, design: .rounded))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.white.opacity(0.62))
+
+                                    if isHoverLoading {
+                                        ProgressView()
+                                            .tint(.white.opacity(0.9))
+                                        Text("正在载入预览...")
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundStyle(.white.opacity(0.72))
+                                    } else {
+                                        Image(systemName: isLocallyCached ? "photo.fill" : "icloud.and.arrow.down")
+                                            .font(.title3)
+                                            .foregroundStyle(.white.opacity(0.55))
+                                        Text(isActivelyDragging ? "停顿载入预览" : "预览待载入")
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundStyle(.white.opacity(0.68))
+                                    }
+                                }
+                            }
+                            .frame(width: max(112, placeholderWidth), height: placeholderHeight)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .stroke(
+                                        isActivelyDragging ? Color.white.opacity(0.24) : Color.white.opacity(0.50),
+                                        lineWidth: isActivelyDragging ? 1.0 : 1.4
+                                    )
+                            )
+                            .shadow(color: .black.opacity(0.50), radius: 14, y: 6)
+                        }
+
+                        if !isActivelyDragging {
+                            HStack(spacing: 5) {
+                                Image(systemName: isAtOrigin ? "checkmark.circle.fill" : "arrow.right.circle.fill")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundStyle(isAtOrigin ? Color.white.opacity(0.92) : Color.accentColor)
+                                Text(isAtOrigin ? "当前页 · 点击收起" : "点击卡片直达")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(.white)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 5.5)
+                            .background(Color.black.opacity(0.84), in: Capsule())
+                            .overlay(
+                                Capsule()
+                                    .stroke(Color.white.opacity(0.32), lineWidth: 0.8)
+                            )
+                            .shadow(color: .black.opacity(0.45), radius: 6, y: 2)
+                            .offset(y: 12)
+                            .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                        }
+                    }
+                    .padding(.bottom, isActivelyDragging ? 0 : 10)
                 }
+                .buttonStyle(.plain)
+                .contentShape(Rectangle())
 
                 VStack(spacing: 4) {
                     HStack(spacing: 8) {
@@ -1801,35 +1960,35 @@ struct ReaderScrubberPreviewOverlay: View {
                             Circle()
                                 .fill(Color.white.opacity(0.75))
                                 .frame(width: 6, height: 6)
-                            Text("当前阅读位置 · 松手不跳转")
+                            Text(isActivelyDragging ? "当前阅读位置 · 拖动挑选目标页" : "当前阅读位置 · 滑选页面或点空白收起")
                                 .font(.caption)
                                 .foregroundStyle(.white.opacity(0.85))
                         } else if isUpscaled {
                             Image(systemName: "sparkles")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(Color.accentColor)
-                            Text("已超分 · 松手直达")
+                            Text("已超分 · 点击卡片直达")
                                 .font(.caption)
                                 .foregroundStyle(.white.opacity(0.9))
                         } else if isLocallyCached {
                             Circle()
                                 .fill(Color.green)
                                 .frame(width: 6, height: 6)
-                            Text("已缓存 · 松手直达")
+                            Text("已缓存 · 点击卡片直达")
                                 .font(.caption)
                                 .foregroundStyle(.white.opacity(0.9))
                         } else if isHoverLoading {
                             ProgressView()
                                 .scaleEffect(0.65)
                                 .tint(.white)
-                            Text("正在载入预览 · 松手直达")
+                            Text("正在载入预览 · 点击卡片直达")
                                 .font(.caption)
                                 .foregroundStyle(.white.opacity(0.88))
                         } else {
                             Circle()
                                 .fill(Color.white.opacity(0.42))
                                 .frame(width: 6, height: 6)
-                            Text("在线页面 · 停顿加载预览或松手跳转")
+                            Text(isActivelyDragging ? "在线页面 · 停顿载入预览，点击卡片直达" : "在线页面 · 点击卡片直达")
                                 .font(.caption)
                                 .foregroundStyle(.white.opacity(0.78))
                         }
@@ -1841,7 +2000,7 @@ struct ReaderScrubberPreviewOverlay: View {
                             .foregroundStyle(Color.white.opacity(0.68))
                             .padding(.top, 1)
                     } else if !isAtOrigin {
-                        Text("起跳前：第 \(originIndex + 1) 页")
+                        Text("当前停留：第 \(originIndex + 1) 页")
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(Color.white.opacity(0.68))
                             .padding(.top, 1)
@@ -1850,8 +2009,12 @@ struct ReaderScrubberPreviewOverlay: View {
                 .padding(.horizontal, 18)
                 .padding(.vertical, 10)
                 .liquidGlassRoundedRect(cornerRadius: 16)
+                .onTapGesture {
+                    // 阻断点击页码信息胶囊时穿透到暗幕导致误收起
+                }
             }
             .padding(.horizontal, 24)
+            .animation(.easeOut(duration: 0.16), value: isActivelyDragging)
         }
     }
 
@@ -1922,6 +2085,8 @@ struct ReaderScrubberPreviewOverlay: View {
         let _ = thumbnailStore.version
         let lower = max(0, targetIndex - 4)
         let upper = min(pages.count - 1, targetIndex + 4)
+        let maxIdx = Double(max(pages.count - 1, 1))
+        let cardStep = max(cardWidth * 0.70, 24)
 
         ZStack {
             if lower <= upper {
@@ -1952,6 +2117,16 @@ struct ReaderScrubberPreviewOverlay: View {
                         width: cardWidth,
                         height: cardHeight
                     )
+                    .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .onTapGesture {
+                        guard !isActivelyDragging else { return }
+                        if isSelected {
+                            confirmJump(to: idx)
+                        } else {
+                            selectionFeedback.selectionChanged()
+                            onSelectFraction?(Double(idx))
+                        }
+                    }
                     .scaleEffect(scale)
                     .rotationEffect(angle, anchor: .bottom)
                     .offset(x: xOffset, y: yOffset)
@@ -1961,7 +2136,39 @@ struct ReaderScrubberPreviewOverlay: View {
             }
         }
         .frame(width: containerWidth, height: cardHeight + 36)
+        .contentShape(Rectangle())
         .clipped()
+        .gesture(
+            DragGesture(minimumDistance: 8, coordinateSpace: .local)
+                .onChanged { value in
+                    guard !isActivelyDragging, pages.count > 1 else { return }
+                    if !isDraggingStrip {
+                        selectionFeedback.prepare()
+                        isDraggingStrip = true
+                        stripDragStartFraction = scrubFraction
+                        lastStripHapticIndex = targetIndex
+                    }
+                    let deltaPages = Double(-value.translation.width / cardStep)
+                    let signedDelta = isRightToLeft ? -deltaPages : deltaPages
+                    let next = min(max(stripDragStartFraction + signedDelta, 0), maxIdx)
+                    let nextIdx = min(max(Int(next.rounded()), 0), max(pages.count - 1, 0))
+                    if let prev = lastStripHapticIndex, prev != nextIdx {
+                        selectionFeedback.selectionChanged()
+                        lastStripHapticIndex = nextIdx
+                    }
+                    onSelectFraction?(next)
+                }
+                .onEnded { value in
+                    guard isDraggingStrip else { return }
+                    let deltaPages = Double(-value.translation.width / cardStep)
+                    let signedDelta = isRightToLeft ? -deltaPages : deltaPages
+                    let next = min(max(stripDragStartFraction + signedDelta, 0), maxIdx)
+                    let snappedIndex = min(max(Int(next.rounded()), 0), max(pages.count - 1, 0))
+                    isDraggingStrip = false
+                    lastStripHapticIndex = nil
+                    onSelectFraction?(Double(snappedIndex))
+                }
+        )
         .animation(.interactiveSpring(response: 0.22, dampingFraction: 0.90), value: scrubFraction)
     }
 

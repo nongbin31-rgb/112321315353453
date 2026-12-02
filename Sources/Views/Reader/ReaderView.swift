@@ -1093,6 +1093,7 @@ public struct ReaderView: View {
 
     // 进度条预览交互与原点回溯状态
     @State private var isScrubbingProgress = false
+    @State private var isActivelyDraggingScrubber = false
     @State private var scrubFraction: Double = 0
     @State private var activeScrubSpeed: ReaderScrubSpeed = .fast
     @State private var scrubSessionOriginIndex = 0
@@ -1222,8 +1223,21 @@ public struct ReaderView: View {
                         upscalerConfig: store.upscalerConfig,
                         enableUpscaler: store.enableImageUpscaler,
                         bottomReservedHeight: insets.bottom + 108,
+                        topSafeAreaInset: insets.top,
                         progressStyle: store.readerProgressStyle,
                         scrubSpeed: activeScrubSpeed,
+                        isActivelyDragging: isActivelyDraggingScrubber,
+                        onSelectFraction: { newFraction in
+                            scrubFraction = newFraction
+                            let focusIdx = min(max(Int(newFraction.rounded()), 0), max(pages.count - 1, 0))
+                            thumbnailStore.scheduleHoverUpdate(pages: pages, focusIndex: focusIdx)
+                        },
+                        onConfirmJump: { targetIndex in
+                            confirmScrubPreviewJump(to: targetIndex)
+                        },
+                        onDismissPreview: {
+                            dismissScrubPreview()
+                        },
                         thumbnailStore: thumbnailStore
                     )
                     .transition(.opacity)
@@ -1416,9 +1430,14 @@ public struct ReaderView: View {
         .onChange(of: showChrome) { isVisible in
             if isVisible {
                 refreshPageCacheSnapshot()
+            } else if isScrubbingProgress {
+                dismissScrubPreview()
             }
         }
-        .onChange(of: store.readerProgressStyle) { _ in
+        .onChange(of: store.readerProgressStyle) { newStyle in
+            if newStyle == .sideRail && isScrubbingProgress {
+                dismissScrubPreview()
+            }
             refreshPageCacheSnapshot()
         }
         .onChange(of: pages.count) { _ in
@@ -2008,9 +2027,12 @@ public struct ReaderView: View {
                             chapterIndex: currentChapterArrayIndex,
                             totalChapters: chapters.count,
                             onScrubBegin: { initialFraction in
-                                captureScrubSessionOrigin()
+                                if !isScrubbingProgress {
+                                    captureScrubSessionOrigin()
+                                }
                                 scrubFraction = initialFraction
                                 activeScrubSpeed = .fast
+                                isActivelyDraggingScrubber = true
                                 withAnimation(.easeOut(duration: 0.16)) {
                                     isScrubbingProgress = true
                                 }
@@ -2026,18 +2048,16 @@ public struct ReaderView: View {
                                 activeScrubSpeed = speed
                             },
                             onScrubEnd: { finalIndex in
-                                thumbnailStore.cancelHoverPrefetch()
                                 activeScrubSpeed = .fast
-                                withAnimation(.easeOut(duration: 0.18)) {
-                                    isScrubbingProgress = false
+                                withAnimation(.interactiveSpring(response: 0.24, dampingFraction: 0.88)) {
+                                    isActivelyDraggingScrubber = false
+                                    scrubFraction = Double(finalIndex)
                                 }
-                                commitProgressJump(
-                                    to: finalIndex,
-                                    targetOffsetRatio: nil,
-                                    originIndex: scrubSessionOriginIndex,
-                                    originOffsetRatio: scrubSessionOriginOffsetRatio,
-                                    recordAnchor: true
-                                )
+                                // 松手后卡片悬停供用户查看与挑选，保持当前页及邻页缩略图继续载入，等待点击图片再跳转
+                                thumbnailStore.scheduleHoverUpdate(pages: pages, focusIndex: finalIndex)
+                            },
+                            onQuickReturnAnchor: { anchorIndex in
+                                confirmScrubPreviewJump(to: anchorIndex)
                             }
                         )
                     }
@@ -2746,6 +2766,7 @@ public struct ReaderView: View {
         thumbnailStore.cancelHoverPrefetch()
         persistCurrentReadingProgressImmediately()
         isScrubbingProgress = false
+        isActivelyDraggingScrubber = false
         returnAnchorPageIndex = nil
         returnAnchorOffsetRatio = nil
         anchorJumpDestinationIndex = nil
@@ -2764,6 +2785,34 @@ public struct ReaderView: View {
         self.currentPageIndex = 0
         self.isLoadingChapter = true
         currentChapter = nextChapter
+    }
+
+    /// 取消进度条悬停预览卡片，保持留在当前阅读位置不跳转
+    private func dismissScrubPreview() {
+        thumbnailStore.cancelHoverPrefetch()
+        activeScrubSpeed = .fast
+        isActivelyDraggingScrubber = false
+        withAnimation(.easeOut(duration: 0.18)) {
+            isScrubbingProgress = false
+        }
+    }
+
+    /// 确认从悬停预览卡片跳转到目标页（点击居中大图、居中扇面卡片或快捷回跳锚点时触发）
+    private func confirmScrubPreviewJump(to targetIndex: Int) {
+        thumbnailStore.cancelHoverPrefetch()
+        activeScrubSpeed = .fast
+        isActivelyDraggingScrubber = false
+        withAnimation(.easeOut(duration: 0.18)) {
+            isScrubbingProgress = false
+        }
+        let targetOffset: Double? = (targetIndex == returnAnchorPageIndex) ? returnAnchorOffsetRatio : nil
+        commitProgressJump(
+            to: targetIndex,
+            targetOffsetRatio: targetOffset,
+            originIndex: scrubSessionOriginIndex,
+            originOffsetRatio: scrubSessionOriginOffsetRatio,
+            recordAnchor: true
+        )
     }
 
     /// 统一处理进度条松手跳转或回跳锚点定位，支持条漫长图页内精确偏移回跳
@@ -2936,6 +2985,7 @@ public struct ReaderView: View {
         dimensionWarmupTask = nil
         self.pages = loadedPages
         self.isScrubbingProgress = false
+        self.isActivelyDraggingScrubber = false
         self.returnAnchorPageIndex = nil
         self.returnAnchorOffsetRatio = nil
         self.anchorJumpDestinationIndex = nil

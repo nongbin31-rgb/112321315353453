@@ -150,23 +150,39 @@ public struct MangaSearchView: View {
 
     public var body: some View {
         ScrollViewReader { scrollProxy in
-            VStack(spacing: 0) {
-                searchInputBar(scrollProxy: scrollProxy)
+            ScrollView {
+                VStack(spacing: 0) {
+                    Color.clear
+                        .frame(height: 0)
+                        .id("search_top_anchor")
 
-                if enabledSources.count > 1 {
-                    scopePickerBar(scrollProxy: scrollProxy)
+                    searchInputBar(scrollProxy: scrollProxy)
+
+                    if enabledSources.count > 1 {
+                        scopePickerBar(scrollProxy: scrollProxy)
+                    }
+
+                    if showNoticeBanner, let noticeMessage {
+                        noticeBannerView(noticeMessage)
+                    }
+
+                    if !hasSubmittedSearch {
+                        searchLandingPanel(scrollProxy: scrollProxy)
+                    } else if isAggregateMode {
+                        aggregateResultsContent(scrollProxy: scrollProxy)
+                    } else {
+                        singleSourceResultsContent(scrollProxy: scrollProxy)
+                    }
                 }
-
-                if showNoticeBanner, let noticeMessage {
-                    noticeBannerView(noticeMessage)
-                }
-
-                if !hasSubmittedSearch {
-                    searchLandingPanel(scrollProxy: scrollProxy)
-                } else if isAggregateMode {
-                    aggregateResultsContent(scrollProxy: scrollProxy)
+            }
+            .compatTopScrollEdgeSoftEffect()
+            .compatScrollDismissesKeyboard()
+            .refreshable {
+                guard hasSubmittedSearch else { return }
+                if isAggregateMode {
+                    await performAggregateSearchAsync(forceRefresh: true, scrollProxy: scrollProxy)
                 } else {
-                    singleSourceResultsContent(scrollProxy: scrollProxy)
+                    await performSingleSearchAsync(page: 1, isLoadMore: false, forceRefresh: true, scrollProxy: scrollProxy)
                 }
             }
             .background(ArchivePageBackground())
@@ -180,17 +196,20 @@ public struct MangaSearchView: View {
                             jumpTargetPageInput = "\(currentPage)"
                             showingJumpSheet = true
                         } label: {
-                            HStack(spacing: 3) {
-                                Image(systemName: "number.square")
+                            if AppDesignStyle.usesLiquidGlass {
                                 Text("P.\(currentPage)")
-                                    .font(.caption.weight(.bold))
+                                    .font(.system(size: 13.5, weight: .bold).monospacedDigit())
+                                    .padding(.horizontal, 4)
+                            } else {
+                                Text("P.\(currentPage)")
+                                    .font(.caption.weight(.bold).monospacedDigit())
+                                    .foregroundStyle(themePalette.ink)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4.5)
+                                    .themeChipBackground(isSelected: false)
                             }
-                            .foregroundStyle(themePalette.ink)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .themeChipBackground(isSelected: false)
                         }
-                        .buttonStyle(.plain)
+                        .accessibilityLabel("当前第 \(currentPage) 页，点击跳页")
                     }
                 }
             }
@@ -364,8 +383,7 @@ public struct MangaSearchView: View {
     // MARK: - Search Landing Panel (History + Suggested Tags + Tips)
 
     private func searchLandingPanel(scrollProxy: ScrollViewProxy) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
+        VStack(alignment: .leading, spacing: 22) {
                 if enabledSources.isEmpty {
                     emptyNoSourceView
                 } else {
@@ -445,13 +463,11 @@ public struct MangaSearchView: View {
                         }
                     }
 
-                    searchTipsCard
-                }
+                searchTipsCard
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
         }
-        .compatScrollDismissesKeyboard()
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
     }
 
     private var searchTipsCard: some View {
@@ -508,7 +524,8 @@ public struct MangaSearchView: View {
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 24)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 96)
             } else if let errorMessage = singleErrorMessage, singleMangas.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: "wifi.exclamationmark")
@@ -535,7 +552,8 @@ public struct MangaSearchView: View {
                         }
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 88)
             } else if singleMangas.isEmpty {
                 VStack(spacing: 14) {
                     Image(systemName: "magnifyingglass")
@@ -567,100 +585,92 @@ public struct MangaSearchView: View {
                         .buttonStyle(.bordered)
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 88)
             } else {
-                ScrollView {
-                    Color.clear
-                        .frame(height: 0)
-                        .id("search_top_anchor")
-
-                    LazyVGrid(columns: columns, spacing: 18) {
-                        ForEach(singleMangas) { manga in
-                            NavigationLink(destination: MangaDetailView(manga: manga)) {
-                                MangaGridCard(
-                                    manga: manga,
-                                    progress: store.progress(for: manga)
-                                )
-                            }
-                            .buttonStyle(.plain)
-                            .onAppear {
-                                if store.discoverPaginationMode == .infiniteScroll,
-                                   manga.id == singleMangas.last?.id,
-                                   canLoadMore,
-                                   !isLoadingMoreSingle,
-                                   !isLoadingSingle {
-                                    loadMoreSinglePage()
-                                }
+                LazyVGrid(columns: columns, spacing: 18) {
+                    ForEach(singleMangas) { manga in
+                        NavigationLink(destination: MangaDetailView(manga: manga)) {
+                            MangaGridCard(
+                                manga: manga,
+                                progress: store.progress(for: manga)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .onAppear {
+                            if store.discoverPaginationMode == .infiniteScroll,
+                               manga.id == singleMangas.last?.id,
+                               canLoadMore,
+                               !isLoadingMoreSingle,
+                               !isLoadingSingle {
+                                loadMoreSinglePage()
                             }
                         }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 12)
 
-                    singlePaginationBar(scrollProxy: scrollProxy)
-                }
-                .compatTopScrollEdgeSoftEffect()
-                .compatScrollDismissesKeyboard()
-                .refreshable {
-                    await performSingleSearchAsync(page: 1, isLoadMore: false, forceRefresh: true, scrollProxy: scrollProxy)
-                }
+                singlePaginationBar(scrollProxy: scrollProxy)
             }
         }
     }
 
     private func singleSourceMetaBar(scrollProxy: ScrollViewProxy) -> some View {
-        VStack(spacing: 6) {
-            HStack(spacing: 8) {
-                if isLoadingSingle && !singleMangas.isEmpty {
-                    ProgressView()
-                        .scaleEffect(0.75)
-                }
+        let palette = themePalette
+        return HStack(spacing: 8) {
+            if isLoadingSingle && !singleMangas.isEmpty {
+                ProgressView()
+                    .scaleEffect(0.75)
+            }
 
-                Text("「\(submittedQuery)」")
-                    .font(.caption.weight(.semibold))
-                    .lineLimit(1)
+            Text("「\(submittedQuery)」")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(palette.ink)
+                .lineLimit(1)
 
-                Text("· \(activeSingleSource?.name ?? "") · 第 \(currentPage) 页 · \(singleMangas.count) 部")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+            Text("· \(activeSingleSource?.name ?? "") · 第 \(currentPage) 页 · \(singleMangas.count) 部")
+                .font(.caption)
+                .foregroundStyle(palette.muted)
+                .lineLimit(1)
 
-                Spacer()
+            Spacer()
 
-                if activeSingleSorts.count > 1 {
-                    Menu {
-                        ForEach(activeSingleSorts) { sortOption in
-                            Button {
-                                guard selectedSort != sortOption else { return }
-                                selectedSort = sortOption
-                                executeSingleSearch(page: 1, forceRefresh: true, scrollProxy: scrollProxy)
-                            } label: {
-                                HStack {
-                                    Text(sortOption.displayName)
-                                    if selectedSort == sortOption {
-                                        Image(systemName: "checkmark")
-                                    }
+            if activeSingleSorts.count > 1 {
+                Menu {
+                    ForEach(activeSingleSorts) { sortOption in
+                        Button {
+                            guard selectedSort != sortOption else { return }
+                            selectedSort = sortOption
+                            executeSingleSearch(page: 1, forceRefresh: true, scrollProxy: scrollProxy)
+                        } label: {
+                            HStack {
+                                Text(sortOption.displayName)
+                                if selectedSort == sortOption {
+                                    Image(systemName: "checkmark")
                                 }
                             }
                         }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "arrow.up.arrow.down")
-                            Text(selectedSort.displayName)
-                        }
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(Color.accentColor.opacity(0.12), in: Capsule())
-                        .foregroundStyle(Color.accentColor)
                     }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.up.arrow.down")
+                            .font(.caption2.weight(.semibold))
+                        Text(selectedSort.displayName)
+                            .font(.caption.weight(.semibold))
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .foregroundStyle(palette.ink)
+                    .themeChipBackground(isSelected: false)
                 }
+                .buttonStyle(.plain)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 6)
-
-            Divider()
         }
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .padding(.bottom, 6)
     }
 
     // MARK: - Aggregate (Multi-Source) Results Content
@@ -670,8 +680,6 @@ public struct MangaSearchView: View {
         VStack(spacing: 0) {
             aggregateStatusBar
 
-            Divider()
-
             if isAnyAggregateLoading && aggregateTotalCount == 0 {
                 VStack(spacing: 12) {
                     ProgressView()
@@ -679,51 +687,38 @@ public struct MangaSearchView: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 96)
             } else if !isAnyAggregateLoading && aggregateTotalCount == 0 {
                 aggregateEmptyView(scrollProxy: scrollProxy)
             } else {
-                ScrollView {
-                    Color.clear
-                        .frame(height: 0)
-                        .id("search_top_anchor")
-
-                    if let filterID = aggregateFilterSourceID {
-                        aggregateSingleFilteredBody(sourceID: filterID, scrollProxy: scrollProxy)
-                    } else {
-                        aggregateGroupedBody(scrollProxy: scrollProxy)
-                    }
-                }
-                .compatTopScrollEdgeSoftEffect()
-                .compatScrollDismissesKeyboard()
-                .refreshable {
-                    await performAggregateSearchAsync(forceRefresh: true, scrollProxy: scrollProxy)
+                if let filterID = aggregateFilterSourceID {
+                    aggregateSingleFilteredBody(sourceID: filterID, scrollProxy: scrollProxy)
+                } else {
+                    aggregateGroupedBody(scrollProxy: scrollProxy)
                 }
             }
         }
     }
 
     private var aggregateStatusBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        let palette = themePalette
+        return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 Button {
                     aggregateFilterSourceID = nil
                 } label: {
+                    let isAllSelected = (aggregateFilterSourceID == nil)
                     HStack(spacing: 4) {
                         Text("全部")
                         Text("(\(aggregateTotalCount))")
                             .monospacedDigit()
                     }
-                    .font(.caption.weight(aggregateFilterSourceID == nil ? .semibold : .regular))
+                    .font(.caption.weight(isAllSelected ? .semibold : .regular))
                     .padding(.horizontal, 11)
-                    .padding(.vertical, 5)
-                    .background(
-                        aggregateFilterSourceID == nil
-                            ? Color.accentColor.opacity(0.16)
-                            : Color(.tertiarySystemFill),
-                        in: Capsule()
-                    )
-                    .foregroundStyle(aggregateFilterSourceID == nil ? Color.accentColor : Color.secondary)
+                    .padding(.vertical, 5.5)
+                    .foregroundStyle(isAllSelected ? palette.onAccent : palette.ink)
+                    .themeChipBackground(isSelected: isAllSelected)
                 }
                 .buttonStyle(.plain)
 
@@ -749,21 +744,16 @@ public struct MangaSearchView: View {
                             }
                             .font(.caption.weight(isSelected ? .semibold : .regular))
                             .padding(.horizontal, 11)
-                            .padding(.vertical, 5)
-                            .background(
-                                isSelected
-                                    ? Color.accentColor.opacity(0.16)
-                                    : Color(.tertiarySystemFill),
-                                in: Capsule()
-                            )
-                            .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                            .padding(.vertical, 5.5)
+                            .foregroundStyle(isSelected ? palette.onAccent : palette.ink)
+                            .themeChipBackground(isSelected: isSelected)
                         }
                         .buttonStyle(.plain)
                     }
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 7)
+            .padding(.vertical, 6)
         }
     }
 
@@ -984,7 +974,8 @@ public struct MangaSearchView: View {
                 .buttonStyle(.bordered)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 88)
     }
 
     private var emptyNoSourceView: some View {
