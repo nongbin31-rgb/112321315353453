@@ -3573,6 +3573,7 @@ private struct ReaderUpscalerSheet: View {
     @Binding var showSpineShadow: Bool
     var onOpenAdvancedConfig: () -> Void
     var onOpenImageFilter: () -> Void
+    @ObservedObject private var flagshipModelStore = FlagshipUpscalerModelStore.shared
 
     private var tapTurnDirectionSummary: String {
         if layoutMode.isVerticalPaged {
@@ -3778,6 +3779,40 @@ private struct ReaderUpscalerSheet: View {
                         }
                     }
                     .pickerStyle(.segmented)
+
+                    if config.model == .flagshipCoreML {
+                        if flagshipModelStore.installedOrderedList.isEmpty {
+                            HStack(spacing: 8) {
+                                Image(systemName: "icloud.and.arrow.down")
+                                    .foregroundStyle(.orange)
+                                Text("尚未下载旗舰模型，请点击下方进入模型商店获取")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } else {
+                            Picker("旗舰 AI 模型", selection: $config.flagshipModelID) {
+                                ForEach(flagshipModelStore.installedOrderedList) { rec in
+                                    Text("\(rec.descriptor.shortName) (\(rec.descriptor.scale)x)")
+                                        .tag(rec.descriptor.id)
+                                }
+                            }
+                        }
+                    }
+
+                    NavigationLink(destination: FlagshipUpscalerStoreView()) {
+                        HStack {
+                            Image(systemName: "cpu")
+                            Text("旗舰 AI 模型商店")
+                            Spacer()
+                            Text(
+                                flagshipModelStore.installedOrderedList.isEmpty
+                                    ? "SPAN / Real-CUGAN / PLKSR"
+                                    : "已装 \(flagshipModelStore.installedOrderedList.count) 个"
+                            )
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
 
                     Picker("高清原图跳过", selection: $config.smartSkipMinWidth) {
                         ForEach(UpscalerSmartSkipThreshold.allCases) { threshold in

@@ -1,0 +1,80 @@
+name: Build Flagship CoreML Upscaler Models
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - "scripts/convert_flagship_models.py"
+      - ".github/workflows/build-upscaler-models.yml"
+  workflow_dispatch:
+    inputs:
+      models:
+        description: "Comma-separated model IDs or 'all'"
+        required: true
+        default: "all"
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: upscaler-models-workshop
+  cancel-in-progress: false
+
+jobs:
+  convert-and-publish:
+    name: Convert and Publish CoreML Upscaler Models
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select latest Xcode
+        run: |
+          XCODE_APP=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1)
+          if [ -n "${XCODE_APP}" ]; then
+            echo "Selecting ${XCODE_APP}"
+            sudo xcode-select -s "${XCODE_APP}/Contents/Developer"
+          fi
+          xcodebuild -version
+          xcrun --find coremlcompiler
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install PyTorch, Spandrel and CoreMLTools
+        run: |
+          python -m pip install --upgrade pip
+          pip install --no-cache-dir \
+            "numpy<2.0" \
+            "torch>=2.2,<2.6" \
+            "spandrel>=0.4.1" \
+            "coremltools>=8.0"
+
+      - name: Convert flagship weights to precompiled CoreML bundles
+        run: |
+          python scripts/convert_flagship_models.py \
+            --output-dir dist/upscaler-models \
+            --repo "${GITHUB_REPOSITORY}" \
+            --release-tag "upscaler-models" \
+            --models "${{ github.event.inputs.models || 'all' }}"
+          ls -lh dist/upscaler-models
+          cat dist/upscaler-models/manifest.json
+
+      - name: Publish model bundles to GitHub Release (upscaler-models)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="upscaler-models"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            echo "Updating existing release ${TAG}..."
+            gh release upload "${TAG}" dist/upscaler-models/* --clobber
+          else
+            echo "Creating new release ${TAG}..."
+            gh release create "${TAG}" dist/upscaler-models/* \
+              --title "Flagship CoreML Upscaler Models" \
+              --notes "Precompiled FP16 CoreML (.mlmodelc.zip) super-resolution models (SPAN, MangaJaNai, Real-CUGAN, RealPLKSR, Real-ESRGAN Anime6B) and manifest.json for KedaOnlineReader."
+          fi

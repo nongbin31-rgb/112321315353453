@@ -10,6 +10,7 @@ public struct SettingsView: View {
     @ObservedObject private var localLibrary = LocalMangaLibraryManager.shared
     @ObservedObject private var wifiTransfer = WifiTransferManager.shared
     @ObservedObject private var translationManager = MangaTranslationManager.shared
+    @ObservedObject private var flagshipModelStore = FlagshipUpscalerModelStore.shared
 
     @State private var cacheSizeText = "计算中..."
     @State private var offlineSizeText = "0.0 MB"
@@ -184,6 +185,38 @@ public struct SettingsView: View {
                                 ForEach(Waifu2xModel.allCases) { model in
                                     Text(model.displayName).tag(model)
                                 }
+                            }
+                        case .flagshipCoreML:
+                            if flagshipModelStore.installedOrderedList.isEmpty {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "icloud.and.arrow.down")
+                                        .foregroundStyle(.orange)
+                                    Text("尚未下载任何旗舰模型，请点击下方进入模型商店一键获取")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            } else {
+                                Picker("旗舰 AI 模型", selection: $store.upscalerConfig.flagshipModelID) {
+                                    ForEach(flagshipModelStore.installedOrderedList) { rec in
+                                        Text("\(rec.descriptor.shortName) (\(rec.descriptor.scale)x)")
+                                            .tag(rec.descriptor.id)
+                                    }
+                                }
+                            }
+                        }
+
+                        NavigationLink(destination: FlagshipUpscalerStoreView()) {
+                            HStack {
+                                Label("旗舰 AI 模型商店", systemImage: "cpu")
+                                Spacer()
+                                Text(
+                                    flagshipModelStore.installedOrderedList.isEmpty
+                                        ? "SPAN / Real-CUGAN / PLKSR"
+                                        : "已装 \(flagshipModelStore.installedOrderedList.count) 个 · \(flagshipModelStore.formattedTotalInstalledSize)"
+                                )
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
                             }
                         }
 

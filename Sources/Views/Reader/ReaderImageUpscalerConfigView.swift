@@ -5,6 +5,7 @@ import UIKit
 public struct ReaderImageUpscalerConfigView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var store: AppStore
+    @ObservedObject private var flagshipModelStore = FlagshipUpscalerModelStore.shared
 
     /// 用于实时预览的原始参考图像
     public let imageForPreview: UIImage
@@ -34,6 +35,7 @@ public struct ReaderImageUpscalerConfigView: View {
     @State private var isPinching: Bool = false
     @State private var showingAnime4KFAQ: Bool = false
     @State private var showingUpscalerFAQ: Bool = false
+    @State private var showingFlagshipStore: Bool = false
 
     /// 真实有效的预览图像（具备自动兜底回退样张机制）
     private var activeImage: UIImage {
@@ -315,6 +317,13 @@ public struct ReaderImageUpscalerConfigView: View {
             .sheet(isPresented: $showingAnime4KFAQ) {
                 anime4kFAQSheet
             }
+            .sheet(isPresented: $showingFlagshipStore) {
+                CompatNavigationContainer {
+                    FlagshipUpscalerStoreView(isPresentedModally: true)
+                        .environmentObject(store)
+                        .environment(\.appVisualTheme, store.appVisualTheme)
+                }
+            }
             .task {
                 // 首次进入时自动运行一次预览
                 triggerPreviewEnhance()
@@ -363,6 +372,8 @@ public struct ReaderImageUpscalerConfigView: View {
                 anime4kCoreMLSettingsSection
             case .waifu2x:
                 waifu2xSettingsSection
+            case .flagshipCoreML:
+                flagshipCoreMLSettingsSection
             }
 
             // 高清原图智能跳过
@@ -523,6 +534,73 @@ public struct ReaderImageUpscalerConfigView: View {
         }
     }
 
+    // MARK: - 旗舰 AI（按需下载 CoreML）配置项
+
+    private var flagshipCoreMLSettingsSection: some View {
+        let installedList = flagshipModelStore.installedOrderedList
+        let activeDesc = flagshipModelStore.descriptor(for: store.upscalerConfig.flagshipModelID)
+        let activeInstalled = flagshipModelStore.isInstalled(store.upscalerConfig.flagshipModelID)
+
+        return VStack(spacing: 8) {
+            HStack {
+                Text("旗舰模型")
+                    .font(.subheadline)
+                    .foregroundColor(.white.opacity(0.9))
+                Spacer()
+                if let activeDesc, activeInstalled {
+                    Text("\(activeDesc.architecture) · \(activeDesc.scale)x · ANE")
+                        .font(.caption)
+                        .foregroundColor(.cyan)
+                } else {
+                    Text("按需下载 · 0 预占体积")
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                }
+            }
+
+            if !installedList.isEmpty {
+                Picker("旗舰 AI 模型", selection: $store.upscalerConfig.flagshipModelID) {
+                    ForEach(installedList) { rec in
+                        Text("\(rec.descriptor.name) (\(rec.descriptor.scale)x)")
+                            .tag(rec.descriptor.id)
+                    }
+                }
+                .pickerStyle(.menu)
+                .tint(.white)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Color.white.opacity(0.1))
+                .cornerRadius(8)
+                .onAppear {
+                    if !activeInstalled, let first = installedList.first {
+                        store.upscalerConfig.flagshipModelID = first.descriptor.id
+                    }
+                }
+            }
+
+            Button {
+                showingFlagshipStore = true
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: installedList.isEmpty ? "icloud.and.arrow.down" : "cpu")
+                        .font(.caption.weight(.semibold))
+                    Text(installedList.isEmpty ? "前往旗舰模型商店下载（SPAN / Real-CUGAN / PLKSR）" : "管理 / 下载更多旗舰模型（已装 \(installedList.count) 个）")
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption2)
+                        .foregroundColor(.white.opacity(0.6))
+                }
+                .foregroundColor(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
     // MARK: - 执行单次超分并更新状态
 
     private func triggerPreviewEnhance() {
@@ -585,6 +663,18 @@ public struct ReaderImageUpscalerConfigView: View {
                 result = try await Waifu2xService.shared.enhance(
                     image: target,
                     model: store.upscalerConfig.waifu2x,
+                    bypassSizeLimit: store.upscalerConfig.bypassSizeLimit,
+                    progress: { pct in
+                        DispatchQueue.main.async {
+                            guard self.previewGeneration == generation else { return }
+                            self.enhanceProgressText = pct
+                        }
+                    }
+                )
+            case .flagshipCoreML:
+                result = try await UniversalCoreMLUpscalerService.shared.enhance(
+                    image: target,
+                    modelID: store.upscalerConfig.flagshipModelID,
                     bypassSizeLimit: store.upscalerConfig.bypassSizeLimit,
                     progress: { pct in
                         DispatchQueue.main.async {
@@ -659,7 +749,15 @@ public struct ReaderImageUpscalerConfigView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("4. 智能输出像素保护与高清原图自动跳过")
+                        Text("4. 旗舰 AI (按需下载 SPAN / MangaJaNai / Real-CUGAN / RealPLKSR / Anime6B)")
+                            .font(.headline)
+                        Text("支持从「旗舰 AI 模型商店」按需下载预编译 FP16 CoreML 权重（也支持导入本地模型）：SPAN 专攻极速全彩去噪与细节保留；MangaJaNai 专精黑白日漫网点还原；Real-CUGAN 均衡保画风；RealPLKSR 与 Anime6B 专治重度模糊与低清老图。")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("5. 智能输出像素保护与高清原图自动跳过")
                             .font(.headline)
                         Text("默认限制输出 ≤ 4800 万像素（等价 2x 时 12M 输入 / 4x 时 3M 输入）以防爆内存；同时可按原图宽度开启「高清原图跳过」，仅对低清模糊页执行超分，兼顾画质与续航。")
                             .font(.subheadline)

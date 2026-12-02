@@ -8,6 +8,7 @@ public enum ImageUpscalerModel: String, Codable, CaseIterable, Identifiable {
     case anime4k = "anime4k"
     case anime4kCoreML = "anime4kCoreML"
     case waifu2x = "waifu2x"
+    case flagshipCoreML = "flagshipCoreML"
 
     public var id: String { rawValue }
 
@@ -17,6 +18,7 @@ public enum ImageUpscalerModel: String, Codable, CaseIterable, Identifiable {
         case .anime4k: return "Anime4K"
         case .anime4kCoreML: return "Anime4K AI"
         case .waifu2x: return "Waifu2x"
+        case .flagshipCoreML: return "旗舰 AI"
         }
     }
 
@@ -28,6 +30,8 @@ public enum ImageUpscalerModel: String, Codable, CaseIterable, Identifiable {
             return "基于 Apple Neural Engine / CoreML 的轻量化 Anime4K 神经网络，支持 1x 修复、2x/4x 预设与 GAN 强锐化"
         case .waifu2x:
             return "基于 Apple Neural Engine / CoreML 深度卷积网络，印刷级 2x 无损放大与降噪"
+        case .flagshipCoreML:
+            return "支持按需下载的开源新一代旗舰模型（SPAN / MangaJaNai / Real-CUGAN / RealPLKSR / Anime6B），ANE 原生 FP16 加速"
         }
     }
 }
@@ -303,6 +307,304 @@ public enum Anime4kCoreMLModel: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+// MARK: - 3.6 新一代旗舰按需下载 CoreML 超分模型元数据（SPAN / MangaJaNai / Real-CUGAN / RealPLKSR / Anime6B）
+
+public enum FlagshipUpscalerCategory: String, Codable, CaseIterable, Identifiable, Sendable {
+    case color = "color"
+    case mangaBW = "mangaBW"
+    case flagship = "flagship"
+    case restore4x = "restore4x"
+    case general = "general"
+    case custom = "custom"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .color:     return "全彩韩漫"
+        case .mangaBW:   return "黑白网点"
+        case .flagship:  return "CNN 旗舰"
+        case .restore4x: return "4x 老图"
+        case .general:   return "通用高速"
+        case .custom:    return "本地导入"
+        }
+    }
+}
+
+/// 单个可按需下载或本地导入的旗舰 CoreML 模型描述
+public struct FlagshipUpscalerModelDescriptor: Codable, Identifiable, Equatable, Hashable, Sendable {
+    public static let defaultModelID = "span_illustration_v3_denoise"
+    public static let defaultReleaseBaseURL = "https://github.com/nongbin31-rgb/112321315353453/releases/download/upscaler-models"
+    public static let defaultManifestURLString = "\(defaultReleaseBaseURL)/manifest.json"
+
+    public let id: String
+    public let name: String
+    public let shortName: String
+    public let architecture: String
+    public let category: FlagshipUpscalerCategory
+    public let scale: Int
+    public let tileSize: Int
+    public let overlapMargin: Int
+    public let inputName: String
+    public let outputName: String
+    public let packageFormat: String
+    public let archiveFileName: String
+    public let downloadURL: String
+    public let sizeBytes: Int64
+    public let sha256: String
+    public let recommended: Bool
+    public let badge: String
+    public let summary: String
+    public let license: String
+    public let minIOSVersion: String
+    public let isCustomImported: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, shortName, architecture, category, scale, tileSize, overlapMargin
+        case inputName, outputName, packageFormat, archiveFileName, downloadURL
+        case sizeBytes, sha256, recommended, badge, summary, license, minIOSVersion
+        case isCustomImported
+    }
+
+    public init(
+        id: String,
+        name: String,
+        shortName: String,
+        architecture: String,
+        category: FlagshipUpscalerCategory,
+        scale: Int,
+        tileSize: Int = 128,
+        overlapMargin: Int = 8,
+        inputName: String = "input",
+        outputName: String = "output",
+        packageFormat: String = "mlmodelc.zip",
+        archiveFileName: String,
+        downloadURL: String,
+        sizeBytes: Int64 = 0,
+        sha256: String = "",
+        recommended: Bool = false,
+        badge: String = "",
+        summary: String = "",
+        license: String = "Open Source",
+        minIOSVersion: String = "15.0",
+        isCustomImported: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.shortName = shortName
+        self.architecture = architecture
+        self.category = category
+        self.scale = max(1, min(scale, 4))
+        self.tileSize = max(32, tileSize)
+        self.overlapMargin = max(0, min(overlapMargin, tileSize / 4))
+        self.inputName = inputName
+        self.outputName = outputName
+        self.packageFormat = packageFormat
+        self.archiveFileName = archiveFileName
+        self.downloadURL = downloadURL
+        self.sizeBytes = max(0, sizeBytes)
+        self.sha256 = sha256
+        self.recommended = recommended
+        self.badge = badge
+        self.summary = summary
+        self.license = license
+        self.minIOSVersion = minIOSVersion
+        self.isCustomImported = isCustomImported
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.name = try c.decodeIfPresent(String.self, forKey: .name) ?? id
+        self.shortName = try c.decodeIfPresent(String.self, forKey: .shortName) ?? name
+        self.architecture = try c.decodeIfPresent(String.self, forKey: .architecture) ?? "CoreML"
+        let rawCat = try c.decodeIfPresent(String.self, forKey: .category) ?? "general"
+        self.category = FlagshipUpscalerCategory(rawValue: rawCat) ?? .general
+        self.scale = max(1, min(try c.decodeIfPresent(Int.self, forKey: .scale) ?? 2, 4))
+        let tile = max(32, try c.decodeIfPresent(Int.self, forKey: .tileSize) ?? 128)
+        self.tileSize = tile
+        self.overlapMargin = max(0, min(try c.decodeIfPresent(Int.self, forKey: .overlapMargin) ?? 8, tile / 4))
+        self.inputName = try c.decodeIfPresent(String.self, forKey: .inputName) ?? "input"
+        self.outputName = try c.decodeIfPresent(String.self, forKey: .outputName) ?? "output"
+        self.packageFormat = try c.decodeIfPresent(String.self, forKey: .packageFormat) ?? "mlmodelc.zip"
+        self.archiveFileName = try c.decodeIfPresent(String.self, forKey: .archiveFileName) ?? "\(id).mlmodelc.zip"
+        self.downloadURL = try c.decodeIfPresent(String.self, forKey: .downloadURL) ?? ""
+        self.sizeBytes = max(0, try c.decodeIfPresent(Int64.self, forKey: .sizeBytes) ?? 0)
+        self.sha256 = try c.decodeIfPresent(String.self, forKey: .sha256) ?? ""
+        self.recommended = try c.decodeIfPresent(Bool.self, forKey: .recommended) ?? false
+        self.badge = try c.decodeIfPresent(String.self, forKey: .badge) ?? ""
+        self.summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
+        self.license = try c.decodeIfPresent(String.self, forKey: .license) ?? "Open Source"
+        self.minIOSVersion = try c.decodeIfPresent(String.self, forKey: .minIOSVersion) ?? "15.0"
+        self.isCustomImported = try c.decodeIfPresent(Bool.self, forKey: .isCustomImported) ?? false
+    }
+
+    public var formattedEstimatedSize: String {
+        guard sizeBytes > 0 else { return "按需拉取" }
+        let mb = Double(sizeBytes) / (1024.0 * 1024.0)
+        if mb < 1.0 {
+            let kb = max(1, Int((Double(sizeBytes) / 1024.0).rounded()))
+            return "\(kb) KB"
+        }
+        return String(format: "%.1f MB", mb)
+    }
+
+    /// 内置兜底目录（严格对齐云端模型工坊首批 9 款旗舰模型，离线亦可浏览介绍并一键拉取）
+    public static let builtInCatalog: [FlagshipUpscalerModelDescriptor] = [
+        FlagshipUpscalerModelDescriptor(
+            id: "span_illustration_v3_denoise",
+            name: "SPAN · 全彩插画 V3 去噪",
+            shortName: "SPAN V3 去噪",
+            architecture: "SPAN",
+            category: .color,
+            scale: 2,
+            tileSize: 128,
+            overlapMargin: 8,
+            archiveFileName: "span_illustration_v3_denoise.mlmodelc.zip",
+            downloadURL: "\(defaultReleaseBaseURL)/span_illustration_v3_denoise.mlmodelc.zip",
+            sizeBytes: 1_200_000,
+            recommended: true,
+            badge: "全彩推荐",
+            summary: "IllustrationJaNai V3 SPAN 2x 去噪版，极速去除全彩韩漫/彩页压缩块与印刷网点，色彩通透无油画感。"
+        ),
+        FlagshipUpscalerModelDescriptor(
+            id: "span_illustration_v3_detail",
+            name: "SPAN · 全彩插画 V3 细节",
+            shortName: "SPAN V3 细节",
+            architecture: "SPAN",
+            category: .color,
+            scale: 2,
+            tileSize: 128,
+            overlapMargin: 8,
+            archiveFileName: "span_illustration_v3_detail.mlmodelc.zip",
+            downloadURL: "\(defaultReleaseBaseURL)/span_illustration_v3_detail.mlmodelc.zip",
+            sizeBytes: 1_200_000,
+            recommended: false,
+            badge: "细节保留",
+            summary: "IllustrationJaNai V3 SPAN 2x 细节版，保留更多原画笔触、发丝与皮肤纹理，适合高画质彩漫与同人本。"
+        ),
+        FlagshipUpscalerModelDescriptor(
+            id: "span_modern_anime_2x",
+            name: "SPAN · 现代二次元高速 2x",
+            shortName: "ModernSPAN 2x",
+            architecture: "SPAN",
+            category: .general,
+            scale: 2,
+            tileSize: 128,
+            overlapMargin: 8,
+            archiveFileName: "span_modern_anime_2x.mlmodelc.zip",
+            downloadURL: "\(defaultReleaseBaseURL)/span_modern_anime_2x.mlmodelc.zip",
+            sizeBytes: 1_500_000,
+            recommended: false,
+            badge: "极速轻量",
+            summary: "ModernSpanimationV1 2x SPAN，兼具极速 ANE 推理与利落二次元线稿锐度，适合日常高频翻页。"
+        ),
+        FlagshipUpscalerModelDescriptor(
+            id: "mangajanai_bw_2x",
+            name: "MangaJaNai · 黑白日漫网点 2x",
+            shortName: "MangaJaNai 黑白",
+            architecture: "ESRGAN",
+            category: .mangaBW,
+            scale: 2,
+            tileSize: 128,
+            overlapMargin: 12,
+            archiveFileName: "mangajanai_bw_2x.mlmodelc.zip",
+            downloadURL: "\(defaultReleaseBaseURL)/mangajanai_bw_2x.mlmodelc.zip",
+            sizeBytes: 31_000_000,
+            recommended: true,
+            badge: "黑白专精",
+            summary: "黑白日漫专精 2x（1500p V1），智能修复压缩破损网点、消除摩尔纹并还原印刷级锐利墨线与汉字。"
+        ),
+        FlagshipUpscalerModelDescriptor(
+            id: "realcugan_2x_conservative",
+            name: "Real-CUGAN · 保守保画风 2x",
+            shortName: "Real-CUGAN 保守",
+            architecture: "Real-CUGAN",
+            category: .color,
+            scale: 2,
+            tileSize: 128,
+            overlapMargin: 16,
+            archiveFileName: "realcugan_2x_conservative.mlmodelc.zip",
+            downloadURL: "\(defaultReleaseBaseURL)/realcugan_2x_conservative.mlmodelc.zip",
+            sizeBytes: 4_800_000,
+            recommended: true,
+            badge: "高性价比",
+            summary: "Bilibili Real-CUGAN 2x 保守档，Waifu2x 正统续作，去蚊噪与保留原画神韵极其均衡，几乎不乱脑补。"
+        ),
+        FlagshipUpscalerModelDescriptor(
+            id: "realcugan_2x_denoise2x",
+            name: "Real-CUGAN · 中强降噪 2x",
+            shortName: "Real-CUGAN 降噪",
+            architecture: "Real-CUGAN",
+            category: .color,
+            scale: 2,
+            tileSize: 128,
+            overlapMargin: 16,
+            archiveFileName: "realcugan_2x_denoise2x.mlmodelc.zip",
+            downloadURL: "\(defaultReleaseBaseURL)/realcugan_2x_denoise2x.mlmodelc.zip",
+            sizeBytes: 4_800_000,
+            recommended: false,
+            badge: "强去压图",
+            summary: "Real-CUGAN 2x Denoise2x，专治高压缩 WebP/JPG 本子与老旧韩漫色块蚊噪，画面干净顺滑。"
+        ),
+        FlagshipUpscalerModelDescriptor(
+            id: "realplksr_2x_soft",
+            name: "RealPLKSR · AnimeSharpV2 柔润旗舰 2x",
+            shortName: "PLKSR 柔润",
+            architecture: "RealPLKSR",
+            category: .flagship,
+            scale: 2,
+            tileSize: 128,
+            overlapMargin: 16,
+            archiveFileName: "realplksr_2x_soft.mlmodelc.zip",
+            downloadURL: "\(defaultReleaseBaseURL)/realplksr_2x_soft.mlmodelc.zip",
+            sizeBytes: 14_500_000,
+            recommended: true,
+            badge: "CNN旗舰",
+            summary: "新一代局部大核架构 RealPLKSR 2x（Soft 档），重度糊图洗图自然无塑料感，当前端侧 CNN 画质天花板。"
+        ),
+        FlagshipUpscalerModelDescriptor(
+            id: "realplksr_2x_sharp",
+            name: "RealPLKSR · AnimeSharpV2 锐利旗舰 2x",
+            shortName: "PLKSR 锐利",
+            architecture: "RealPLKSR",
+            category: .flagship,
+            scale: 2,
+            tileSize: 128,
+            overlapMargin: 16,
+            archiveFileName: "realplksr_2x_sharp.mlmodelc.zip",
+            downloadURL: "\(defaultReleaseBaseURL)/realplksr_2x_sharp.mlmodelc.zip",
+            sizeBytes: 14_500_000,
+            recommended: false,
+            badge: "极致锐度",
+            summary: "新一代局部大核架构 RealPLKSR 2x（Sharp 档），线条极度利落清晰，适合偏糊条漫与精细分镜特写。"
+        ),
+        FlagshipUpscalerModelDescriptor(
+            id: "realesrgan_4x_anime6b",
+            name: "Real-ESRGAN · Anime6B 强力重建 4x",
+            shortName: "Anime6B 4x",
+            architecture: "Real-ESRGAN",
+            category: .restore4x,
+            scale: 4,
+            tileSize: 128,
+            overlapMargin: 8,
+            archiveFileName: "realesrgan_4x_anime6b.mlmodelc.zip",
+            downloadURL: "\(defaultReleaseBaseURL)/realesrgan_4x_anime6b.mlmodelc.zip",
+            sizeBytes: 9_000_000,
+            recommended: false,
+            badge: "4x 老图救星",
+            summary: "经典 Real-ESRGAN Anime6B 4x，专为 600~900px 早期低清模糊扫图打造，一步到位呈现矢量级清晰度。"
+        ),
+    ]
+}
+
+public struct FlagshipUpscalerManifest: Codable, Sendable {
+    public let schemaVersion: Int
+    public let generatedAt: String
+    public let releaseTag: String
+    public let models: [FlagshipUpscalerModelDescriptor]
+}
+
 /// 智能跳过高清原图宽度阈值（原图宽度达标时自动跳过放大超分，省电省内存）
 public enum UpscalerSmartSkipThreshold: Int, Codable, CaseIterable, Identifiable {
     case disabled = 0
@@ -333,6 +635,8 @@ public struct ImageUpscalerConfig: Codable, Equatable, Hashable {
     public var anime4kCoreML: Anime4kCoreMLModel
     /// Waifu2x 模型预设
     public var waifu2x: Waifu2xModel
+    /// 旗舰按需下载 CoreML 模型 ID（对应 FlagshipUpscalerModelStore）
+    public var flagshipModelID: String
     /// 是否解除超分尺寸限制（默认关闭：按输出总像素智能保护；开启后跳过软件尺寸拦截）
     public var bypassSizeLimit: Bool
     /// 智能跳过高清原图宽度阈值（0 表示关闭；非 0 时原图宽度 ≥ 阈值且放大倍率 > 1 则自动跳过超分）
@@ -376,6 +680,7 @@ public struct ImageUpscalerConfig: Codable, Equatable, Hashable {
         case anime4k
         case anime4kCoreML
         case waifu2x
+        case flagshipModelID
         case bypassSizeLimit
         case smartSkipMinWidth
     }
@@ -385,6 +690,7 @@ public struct ImageUpscalerConfig: Codable, Equatable, Hashable {
         anime4k: Anime4kConfig = Anime4kConfig(),
         anime4kCoreML: Anime4kCoreMLModel = .perset2x_a_a_fast,
         waifu2x: Waifu2xModel = .anime_noise1_scale2x,
+        flagshipModelID: String = FlagshipUpscalerModelDescriptor.defaultModelID,
         bypassSizeLimit: Bool = false,
         smartSkipMinWidth: Int = 0
     ) {
@@ -392,6 +698,7 @@ public struct ImageUpscalerConfig: Codable, Equatable, Hashable {
         self.anime4k = anime4k
         self.anime4kCoreML = anime4kCoreML
         self.waifu2x = waifu2x
+        self.flagshipModelID = flagshipModelID
         self.bypassSizeLimit = bypassSizeLimit
         self.smartSkipMinWidth = smartSkipMinWidth
     }
@@ -402,6 +709,7 @@ public struct ImageUpscalerConfig: Codable, Equatable, Hashable {
         self.anime4k = try container.decodeIfPresent(Anime4kConfig.self, forKey: .anime4k) ?? Anime4kConfig()
         self.anime4kCoreML = try container.decodeIfPresent(Anime4kCoreMLModel.self, forKey: .anime4kCoreML) ?? .perset2x_a_a_fast
         self.waifu2x = try container.decodeIfPresent(Waifu2xModel.self, forKey: .waifu2x) ?? .anime_noise1_scale2x
+        self.flagshipModelID = try container.decodeIfPresent(String.self, forKey: .flagshipModelID) ?? FlagshipUpscalerModelDescriptor.defaultModelID
         self.bypassSizeLimit = try container.decodeIfPresent(Bool.self, forKey: .bypassSizeLimit) ?? false
         self.smartSkipMinWidth = try container.decodeIfPresent(Int.self, forKey: .smartSkipMinWidth) ?? 0
     }
@@ -415,6 +723,8 @@ public struct ImageUpscalerConfig: Codable, Equatable, Hashable {
             return anime4kCoreML.scaleFactor
         case .waifu2x:
             return 2
+        case .flagshipCoreML:
+            return FlagshipUpscalerModelRegistrySnapshot.scaleFactor(for: flagshipModelID)
         }
     }
 
@@ -426,6 +736,8 @@ public struct ImageUpscalerConfig: Codable, Equatable, Hashable {
             return "a4kml_\(anime4kCoreML.rawValue)"
         case .waifu2x:
             return "w2x_\(waifu2x.rawValue)"
+        case .flagshipCoreML:
+            return "flagship_\(flagshipModelID)"
         }
     }
 
@@ -446,6 +758,9 @@ public struct ImageUpscalerConfig: Codable, Equatable, Hashable {
             return "Anime4K AI · \(anime4kCoreML.displayName)"
         case .waifu2x:
             return "Waifu2x · \(waifu2x.displayName)"
+        case .flagshipCoreML:
+            let label = FlagshipUpscalerModelRegistrySnapshot.shortDisplayName(for: flagshipModelID)
+            return "旗舰 AI · \(label)"
         }
     }
 }

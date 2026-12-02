@@ -409,6 +409,7 @@ public final class UpscalerRuntimeGuard: @unchecked Sendable {
         // 统一联动释放全部超分模型、Metal 管线与原图内存缓存
         Anime4kCoreMLService.shared.clearModelCache()
         Waifu2xService.shared.clearModelCache()
+        UniversalCoreMLUpscalerService.shared.clearModelCache()
         Task {
             await Anime4kService.shared.clearPipelineCache()
             await OnlineImageLoader.shared.clearMemoryCache()
@@ -666,6 +667,13 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
             if min(origW, origH) < Waifu2xService.minDimension {
                 return false
             }
+        case .flagshipCoreML:
+            if min(origW, origH) < UniversalCoreMLUpscalerService.minDimension {
+                return false
+            }
+            if FlagshipUpscalerModelRegistrySnapshot.installedRecord(for: config.flagshipModelID) == nil {
+                return false
+            }
         }
 
         // 所有合规超分输出均可落盘至磁盘 L2 缓存，不再受单张未压缩 RGBA 内存阈值阻断预超分
@@ -894,6 +902,15 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
                 enhanced = try await Waifu2xService.shared.enhance(
                     image: image,
                     model: config.waifu2x,
+                    bypassSizeLimit: config.bypassSizeLimit,
+                    progress: { [weak self] pct in
+                        self?.broadcastProgress(pct, entry: entry)
+                    }
+                )
+            case .flagshipCoreML:
+                enhanced = try await UniversalCoreMLUpscalerService.shared.enhance(
+                    image: image,
+                    modelID: config.flagshipModelID,
                     bypassSizeLimit: config.bypassSizeLimit,
                     progress: { [weak self] pct in
                         self?.broadcastProgress(pct, entry: entry)
