@@ -177,12 +177,14 @@ public final class AppStore: ObservableObject {
         didSet {
             save(appColorScheme, key: Keys.appColorScheme)
             applyWindowInterfaceStyle()
+        WebDAVServerStore.shared.bind(to: self)
         }
     }
     @Published public var appVisualTheme: AppVisualTheme = .archive {
         didSet {
             save(appVisualTheme, key: Keys.appVisualTheme)
             applyWindowInterfaceStyle()
+        WebDAVServerStore.shared.bind(to: self)
         }
     }
     @Published public var selectedSourceID: String = ""
@@ -387,6 +389,7 @@ public final class AppStore: ObservableObject {
         self.appColorScheme = load(key: Keys.appColorScheme) ?? .followSystem
         self.appVisualTheme = load(key: Keys.appVisualTheme) ?? .archive
         applyWindowInterfaceStyle()
+        WebDAVServerStore.shared.bind(to: self)
         #if canImport(UIKit)
         NotificationCenter.default.addObserver(
             forName: UIWindow.didBecomeVisibleNotification,
@@ -418,23 +421,32 @@ public final class AppStore: ObservableObject {
         if sourceID == LocalMangaSource.sourceID {
             return LocalMangaSource()
         }
-        guard let config = sources.first(where: { $0.id == sourceID }) else { return nil }
-        switch config.kind {
-        case .copyManga:
-            return CopyMangaSource(config: config)
-        case .manhuagui:
-            return ManhuaguiMangaSource(config: config)
-        case .demo:
-            return BuiltinDemoSource(config: config)
-        case .genericJSON:
-            return GenericJSONSource(config: config)
-        case .jm:
-            return JmMangaSource(config: config)
-        case .wnacg:
-            return WnacgMangaSource(config: config)
-        case .local:
-            return LocalMangaSource(config: config)
+        if let config = sources.first(where: { $0.id == sourceID }) {
+            switch config.kind {
+            case .copyManga:
+                return CopyMangaSource(config: config)
+            case .manhuagui:
+                return ManhuaguiMangaSource(config: config)
+            case .demo:
+                return BuiltinDemoSource(config: config)
+            case .genericJSON:
+                return GenericJSONSource(config: config)
+            case .jm:
+                return JmMangaSource(config: config)
+            case .wnacg:
+                return WnacgMangaSource(config: config)
+            case .webdav:
+                return WebDAVMangaSource(config: config)
+            case .local:
+                return LocalMangaSource(config: config)
+            }
         }
+        // 即使关闭了「在发现页显示」或曾修改配置，只要服务器仍在 WebDAVServerStore 中，书架/历史收藏仍可正常读取
+        if let serverID = WebDAVServerConfig.serverID(fromMangaSourceID: sourceID),
+           let serverConfig = WebDAVServerStore.snapshotConfig(for: serverID) {
+            return WebDAVMangaSource(serverConfig: serverConfig)
+        }
+        return nil
     }
 
     public struct BookshelfRemovedItem: Sendable {

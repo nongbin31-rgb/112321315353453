@@ -257,28 +257,42 @@ public actor OnlineImageLoader {
 
             newEntry.task = Task<Void, Never> {
                 do {
-                    let jmMeta = JmImageMeta.tryParse(urlString)
-                    let candidates = await self.buildCandidateUrls(rawUrl: urlString)
-                    guard !candidates.isEmpty else {
-                        throw MangaSourceError.invalidURL(urlString)
+                    let preparedImage: UIImage
+                    let diskBytes: Data
+                    if WebDAVURLCodec.isWebDAVURL(urlString) {
+                        let rawData = try await Self.fetchWebDAVImageBytes(urlString: urlString)
+                        try Task.checkCancellation()
+                        guard let decoded = Self.decodeForDisplay(from: rawData) else {
+                            throw MangaSourceError.decodingFailed("WebDAV 响应内容不是有效的图片数据")
+                        }
+                        diskBytes = rawData
+                        preparedImage = decoded
+                    } else {
+                        let jmMeta = JmImageMeta.tryParse(urlString)
+                        let candidates = await self.buildCandidateUrls(rawUrl: urlString)
+                        guard !candidates.isEmpty else {
+                            throw MangaSourceError.invalidURL(urlString)
+                        }
+
+                        let fetched = try await self.fetchFirstValidImage(candidates: candidates, extraHeaders: headers)
+                        try Task.checkCancellation()
+
+                        if let group = self.imageDomainGroup(for: urlString),
+                           let winningHost = URL(string: fetched.winningURL)?.host {
+                            await OnlineEndpointStore.shared.setHealthyImageDomain(winningHost, for: group)
+                        }
+
+                        guard let processed = JmImageDescrambler.descrambleIfNeeded(data: fetched.data, meta: jmMeta) else {
+                            throw MangaSourceError.decodingFailed("响应内容不是有效的图片数据")
+                        }
+
+                        diskBytes = processed.cacheData
+                        preparedImage = autoreleasepool {
+                            processed.image.preparingForDisplay() ?? processed.image
+                        }
                     }
 
-                    let fetched = try await self.fetchFirstValidImage(candidates: candidates, extraHeaders: headers)
-                    try Task.checkCancellation()
-
-                    if let group = self.imageDomainGroup(for: urlString),
-                       let winningHost = URL(string: fetched.winningURL)?.host {
-                        await OnlineEndpointStore.shared.setHealthyImageDomain(winningHost, for: group)
-                    }
-
-                    guard let processed = JmImageDescrambler.descrambleIfNeeded(data: fetched.data, meta: jmMeta) else {
-                        throw MangaSourceError.decodingFailed("响应内容不是有效的图片数据")
-                    }
-
-                    try? processed.cacheData.write(to: diskPath, options: .atomic)
-                    let preparedImage = autoreleasepool {
-                        processed.image.preparingForDisplay() ?? processed.image
-                    }
+                    try? diskBytes.write(to: diskPath, options: .atomic)
                     await self.finishInFlight(
                         key: identityKey,
                         entry: newEntry,
@@ -360,6 +374,9 @@ public actor OnlineImageLoader {
         dimensionCache.removeAll()
         try? FileManager.default.removeItem(at: diskDirectory)
         try? FileManager.default.createDirectory(at: diskDirectory, withIntermediateDirectories: true)
+        Task {
+            await WebDAVZipStreamer.shared.clearAllCachedIndices()
+        }
         Task { @MainActor in
             ReaderThumbnailStore.shared.clearAll()
         }
@@ -503,29 +520,43 @@ public actor OnlineImageLoader {
             return (hash, Int64(cachedData.count))
         }
 
-        // 4. 走多图床容灾竞速下载 + 分块反混淆后原子落盘至离线目录
-        let jmMeta = JmImageMeta.tryParse(urlString)
-        let candidates = await buildCandidateUrls(rawUrl: urlString)
-        guard !candidates.isEmpty else {
-            throw MangaSourceError.invalidURL(urlString)
+        // 4. 走 WebDAV 流式或在线多图床容灾竞速下载并落盘至离线目录
+        let offlineBytes: Data
+        let offlineImage: UIImage
+        if WebDAVURLCodec.isWebDAVURL(urlString) {
+            let rawData = try await Self.fetchWebDAVImageBytes(urlString: urlString)
+            try Task.checkCancellation()
+            guard let img = UIImage(data: rawData) else {
+                throw MangaSourceError.decodingFailed("WebDAV 响应内容不是有效的图片数据")
+            }
+            offlineBytes = rawData
+            offlineImage = img
+        } else {
+            let jmMeta = JmImageMeta.tryParse(urlString)
+            let candidates = await buildCandidateUrls(rawUrl: urlString)
+            guard !candidates.isEmpty else {
+                throw MangaSourceError.invalidURL(urlString)
+            }
+
+            let fetched = try await fetchFirstValidImage(candidates: candidates, extraHeaders: headers)
+            try Task.checkCancellation()
+
+            if let group = imageDomainGroup(for: urlString),
+               let winningHost = URL(string: fetched.winningURL)?.host {
+                await OnlineEndpointStore.shared.setHealthyImageDomain(winningHost, for: group)
+            }
+
+            guard let processed = JmImageDescrambler.descrambleIfNeeded(data: fetched.data, meta: jmMeta) else {
+                throw MangaSourceError.decodingFailed("响应内容不是有效的图片数据")
+            }
+            offlineBytes = processed.cacheData
+            offlineImage = processed.image
         }
 
-        let fetched = try await fetchFirstValidImage(candidates: candidates, extraHeaders: headers)
-        try Task.checkCancellation()
-
-        if let group = imageDomainGroup(for: urlString),
-           let winningHost = URL(string: fetched.winningURL)?.host {
-            await OnlineEndpointStore.shared.setHealthyImageDomain(winningHost, for: group)
-        }
-
-        guard let processed = JmImageDescrambler.descrambleIfNeeded(data: fetched.data, meta: jmMeta) else {
-            throw MangaSourceError.decodingFailed("响应内容不是有效的图片数据")
-        }
-
-        try processed.cacheData.write(to: targetURL, options: .atomic)
-        let cost = max(processed.cacheData.count, Self.memoryCost(of: processed.image))
-        memoryCache.setObject(processed.image, forKey: identityKey as NSString, cost: cost)
-        return (hash, Int64(processed.cacheData.count))
+        try offlineBytes.write(to: targetURL, options: .atomic)
+        let cost = max(offlineBytes.count, Self.memoryCost(of: offlineImage))
+        memoryCache.setObject(offlineImage, forKey: identityKey as NSString, cost: cost)
+        return (hash, Int64(offlineBytes.count))
     }
 
     /// 精确删除不再被任何离线章节引用的孤立图片文件
@@ -687,6 +718,9 @@ public actor OnlineImageLoader {
     }
 
     private nonisolated func normalizedCacheKey(for rawUrl: String) -> String {
+        if WebDAVURLCodec.isWebDAVURL(rawUrl) {
+            return rawUrl
+        }
         let clean = normalizeImageURL(rawUrl)
         guard let url = URL(string: clean), !url.path.isEmpty else {
             return rawUrl
@@ -786,6 +820,19 @@ public actor OnlineImageLoader {
             }
         }
         return candidates.isEmpty ? [cleanUrl] : candidates
+    }
+
+    private static func fetchWebDAVImageBytes(urlString: String) async throws -> Data {
+        if let target = WebDAVURLCodec.parseImageURL(urlString) {
+            return try await WebDAVClient.shared.fetchData(
+                serverID: target.serverID,
+                relativePath: target.remotePath
+            )
+        }
+        if let zipTarget = WebDAVURLCodec.parseZipEntryURL(urlString) {
+            return try await WebDAVZipStreamer.shared.extractPageData(target: zipTarget)
+        }
+        throw MangaSourceError.invalidURL(urlString)
     }
 
     private nonisolated func buildHeaders(for url: URL, extraHeaders: [String: String]) -> [String: String] {

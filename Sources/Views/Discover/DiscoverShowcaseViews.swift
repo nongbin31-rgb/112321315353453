@@ -904,6 +904,7 @@ struct DiscoverImmersiveShowcaseView: View {
         case .manhuagui: return "book.closed.fill"
         case .demo: return "star.fill"
         case .genericJSON: return "globe"
+        case .webdav: return "externaldrive.connected.to.line.below"
         case .local: return "internaldrive.fill"
         }
     }
@@ -1788,6 +1789,7 @@ private struct ShowcaseSourceBadgeIcon: View {
         case .manhuagui: return Color(red: 0.16, green: 0.62, blue: 0.54)
         case .demo: return Color.blue
         case .genericJSON: return Color.indigo
+        case .webdav: return Color.teal
         case .local: return Color.gray
         }
     }

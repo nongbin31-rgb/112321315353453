@@ -19,7 +19,9 @@ public struct BookshelfView: View {
     @State private var groupPickerContext: BookshelfGroupPickerContext?
     @State private var showingLocalFileImporter = false
     @State private var showingWifiTransferSheet = false
+    @State private var showingWebDAVSheet = false
     @ObservedObject private var wifiTransfer = WifiTransferManager.shared
+    @ObservedObject private var webdavStore = WebDAVServerStore.shared
 
     // 批量管理多选状态
     @State private var isEditing = false
@@ -361,6 +363,10 @@ public struct BookshelfView: View {
                         WifiTransferView(embeddedInNavigation: false)
                             .environmentObject(store)
                     }
+                    .sheet(isPresented: $showingWebDAVSheet) {
+                        WebDAVServersView(embeddedInNavigation: false)
+                            .environmentObject(store)
+                    }
             }
             .onAppear {
                 headerController.forceExpanded = shouldLockHeaderExpanded
@@ -446,6 +452,17 @@ public struct BookshelfView: View {
                         Label(
                             wifiTransfer.isRunning ? "WiFi 局域网传书（运行中）" : "WiFi 局域网传书",
                             systemImage: "wifi"
+                        )
+                    }
+
+                    Button {
+                        showingWebDAVSheet = true
+                    } label: {
+                        Label(
+                            webdavStore.servers.isEmpty
+                                ? "连接 WebDAV 服务器 (CHFS / NAS)"
+                                : "浏览 WebDAV 服务器 (\(webdavStore.servers.count))",
+                            systemImage: "externaldrive.connected.to.line.below"
                         )
                     }
 
@@ -982,6 +999,16 @@ public struct BookshelfView: View {
                 showingWifiTransferSheet = true
             } label: {
                 Label("WiFi 局域网传书", systemImage: "wifi")
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+            }
+            .buttonStyle(.bordered)
+
+            Button {
+                showingWebDAVSheet = true
+            } label: {
+                Label("连接 WebDAV (CHFS / NAS)", systemImage: "externaldrive.connected.to.line.below")
                     .font(.subheadline.weight(.semibold))
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)

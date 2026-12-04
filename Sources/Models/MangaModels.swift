@@ -14,6 +14,7 @@ public enum MangaSourceKind: String, Codable, CaseIterable, Identifiable, Sendab
     case wnacg = "wnacg"
     case demo = "demo"
     case genericJSON = "generic_json"
+    case webdav = "webdav"
     case local = "local"
 
     public var id: String { rawValue }
@@ -32,6 +33,8 @@ public enum MangaSourceKind: String, Codable, CaseIterable, Identifiable, Sendab
             return "内置在线演示源"
         case .genericJSON:
             return "自定义 JSON 接口源"
+        case .webdav:
+            return "WebDAV 服务器 (CHFS / NAS)"
         case .local:
             return "本地漫画库"
         }
@@ -41,7 +44,7 @@ public enum MangaSourceKind: String, Codable, CaseIterable, Identifiable, Sendab
         switch self {
         case .copyManga, .manhuagui, .jm, .wnacg, .demo, .local:
             return true
-        case .genericJSON:
+        case .genericJSON, .webdav:
             return false
         }
     }

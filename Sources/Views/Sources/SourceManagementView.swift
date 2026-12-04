@@ -8,6 +8,7 @@ public struct SourceManagementView: View {
     public let embeddedInNavigation: Bool
 
     @State private var showingAddSheet = false
+    @State private var showingAddWebDAVSheet = false
     @State private var showingSpecSheet = false
     @State private var showingResetAlert = false
 
@@ -50,7 +51,9 @@ public struct SourceManagementView: View {
                     .onDelete { offsets in
                         for idx in offsets {
                             let target = store.sources[idx]
-                            if !target.kind.isBuiltin {
+                            if target.kind == .webdav {
+                                WebDAVServerStore.shared.delete(fromMangaSourceID: target.id)
+                            } else if !target.kind.isBuiltin {
                                 store.removeSource(id: target.id)
                             }
                         }
@@ -96,12 +99,22 @@ public struct SourceManagementView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     HStack(spacing: 12) {
                         EditButton()
-                        Button {
-                            showingAddSheet = true
+                        Menu {
+                            Button {
+                                showingAddWebDAVSheet = true
+                            } label: {
+                                Label("新增 WebDAV 服务器 (CHFS / NAS)", systemImage: "externaldrive.connected.to.line.below")
+                            }
+
+                            Button {
+                                showingAddSheet = true
+                            } label: {
+                                Label("新增自定义 JSON 在线源", systemImage: "globe")
+                            }
                         } label: {
                             Image(systemName: "plus")
                         }
-                        .accessibilityLabel("新增在线源")
+                        .accessibilityLabel("新增图源")
                     }
                 }
             }
@@ -109,6 +122,10 @@ public struct SourceManagementView: View {
                 AddSourceSheet { newSource in
                     store.addSource(newSource)
                 }
+            }
+            .sheet(isPresented: $showingAddWebDAVSheet) {
+                WebDAVConfigSheet(defaultPreset: .chfsgui)
+                    .environmentObject(store)
             }
             .sheet(isPresented: $showingSpecSheet) {
                 JSONSpecSheet()

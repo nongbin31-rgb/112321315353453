@@ -321,6 +321,8 @@ public struct MangaSearchView: View {
                 return "搜索内置演示漫画（如：线稿 / 彩漫）"
             case .genericJSON:
                 return "在「\(single.name)」中搜索漫画"
+            case .webdav:
+                return "在「\(single.name)」中搜索目录或压缩包"
             case .local:
                 return "搜索本地漫画库"
             }
@@ -1433,7 +1435,7 @@ public struct MangaSearchView: View {
 
     private func hasMorePages(fetchedCount: Int, source: MangaSourceConfig) -> Bool {
         switch source.kind {
-        case .demo, .local:
+        case .demo, .local, .webdav:
             return false
         case .copyManga, .manhuagui, .jm, .wnacg:
             return fetchedCount >= UniformPaginator.defaultPageSize

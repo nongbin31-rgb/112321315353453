@@ -330,7 +330,7 @@ public enum LocalZipArchiveReader {
 
     // MARK: - Raw Deflate Decompression (Apple Compression OutputFilter)
 
-    private static func inflateRawDeflate(_ compressed: Data, expectedSize: Int) throws -> Data {
+    static func inflateRawDeflate(_ compressed: Data, expectedSize: Int) throws -> Data {
         guard !compressed.isEmpty else { return Data() }
 
         var output = Data()
@@ -387,7 +387,7 @@ public enum LocalZipArchiveReader {
         return supportedImageExtensions.contains(ext)
     }
 
-    private static func decodeEntryPath(_ data: Data) -> String {
+    static func decodeEntryPath(_ data: Data) -> String {
         if let utf8 = String(data: data, encoding: .utf8) {
             return utf8
         }

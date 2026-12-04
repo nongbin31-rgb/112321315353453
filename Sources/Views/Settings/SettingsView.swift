@@ -9,6 +9,7 @@ public struct SettingsView: View {
     @ObservedObject private var downloadManager = OfflineDownloadManager.shared
     @ObservedObject private var localLibrary = LocalMangaLibraryManager.shared
     @ObservedObject private var wifiTransfer = WifiTransferManager.shared
+    @ObservedObject private var webdavStore = WebDAVServerStore.shared
     @ObservedObject private var translationManager = MangaTranslationManager.shared
     @ObservedObject private var flagshipModelStore = FlagshipUpscalerModelStore.shared
 
@@ -125,11 +126,29 @@ public struct SettingsView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+
+                    NavigationLink {
+                        WebDAVServersView(embeddedInNavigation: true)
+                    } label: {
+                        HStack {
+                            Label("WebDAV 服务器 (CHFS / NAS)", systemImage: "externaldrive.connected.to.line.below")
+                            Spacer()
+                            if webdavStore.servers.isEmpty {
+                                Text("未连接")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text("\(webdavStore.servers.count) 台已配置")
+                                    .font(.footnote)
+                                    .foregroundStyle(.green)
+                            }
+                        }
+                    }
                 } header: {
-                    ArchiveSectionRuleHeader(title: "在线图源", code: "01 / SOURCES")
+                    ArchiveSectionRuleHeader(title: "在线图源与远程存储", code: "01 / SOURCES")
                         .textCase(nil)
                 } footer: {
-                    Text("配置启用的漫画图源、重置优选镜像节点缓存或添加自定义 JSON 在线源。")
+                    Text("管理在线漫画图源，或添加 Windows chfsgui / AList / NAS 等 WebDAV 服务器，免下载直接流式阅读散图目录与大体积 ZIP / CBZ。")
                 }
                 .themeListRowSurface(store.appVisualTheme)
 

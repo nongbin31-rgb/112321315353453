@@ -507,27 +507,62 @@ public struct DiscoverView: View {
 
     private func categoryPickerBar(scrollProxy: ScrollViewProxy) -> some View {
         let palette = themePalette
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(activeCategories) { cat in
-                    let current = selectedCategoryID.isEmpty ? (activeCategories.first?.id ?? "") : selectedCategoryID
-                    let isSelected = cat.id == current
-                    Button {
-                        selectedCategoryID = cat.id
-                        scheduleReload(scrollProxy: scrollProxy)
-                    } label: {
-                        Text(cat.title)
-                            .font(.caption.weight(isSelected ? .semibold : .regular))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 5)
-                            .foregroundStyle(isSelected ? palette.accent : palette.muted)
-                            .themeChipBackground(isSelected: isSelected, subtleSelection: true)
+        return VStack(spacing: 0) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(activeCategories) { cat in
+                        let current = selectedCategoryID.isEmpty ? (activeCategories.first?.id ?? "") : selectedCategoryID
+                        let isSelected = cat.id == current
+                        Button {
+                            selectedCategoryID = cat.id
+                            scheduleReload(scrollProxy: scrollProxy)
+                        } label: {
+                            Text(cat.title)
+                                .font(.caption.weight(isSelected ? .semibold : .regular))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 5)
+                                .foregroundStyle(isSelected ? palette.accent : palette.muted)
+                                .themeChipBackground(isSelected: isSelected, subtleSelection: true)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 8)
+
+            if let sid = WebDAVServerConfig.serverID(fromMangaSourceID: activeSource?.id ?? ""),
+               let webdavServer = WebDAVServerStore.shared.server(for: sid) {
+                NavigationLink {
+                    WebDAVBrowserView(server: webdavServer)
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "folder.badge.gearshape")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(themePalette.accent)
+                        Text("打开「\(webdavServer.name)」完整文件夹浏览器")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(themePalette.ink)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Text(webdavServer.preset.shortBadge)
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(themePalette.accent)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(themePalette.accentSoft, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(themePalette.muted)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .themeCardPanel(defaultCornerRadius: 10)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 8)
+                }
+                .buttonStyle(.plain)
+            }
         }
     }
 
@@ -983,7 +1018,7 @@ public struct DiscoverView: View {
 
     private func hasMorePages(fetchedCount: Int, source: MangaSourceConfig) -> Bool {
         switch source.kind {
-        case .demo, .local:
+        case .demo, .local, .webdav:
             return false
         case .copyManga, .manhuagui, .jm, .wnacg:
             return fetchedCount >= UniformPaginator.defaultPageSize
