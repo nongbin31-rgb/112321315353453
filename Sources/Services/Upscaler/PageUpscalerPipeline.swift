@@ -646,11 +646,13 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
             return false
         }
 
+        let checkScale = effectiveValidationScale(origW: origW, origH: origH, config: config)
         guard (try? UpscalerRuntimeGuard.shared.validateMemoryAndDimensions(
             width: origW,
             height: origH,
-            scale: scale,
-            bypassSizeLimit: config.bypassSizeLimit
+            scale: checkScale,
+            bypassSizeLimit: config.bypassSizeLimit,
+            workingOverheadBytes: config.model == .remotePC ? 24 * 1024 * 1024 : 96 * 1024 * 1024
         )) != nil else {
             return false
         }
@@ -674,10 +676,29 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
             if FlagshipUpscalerModelRegistrySnapshot.installedRecord(for: config.flagshipModelID) == nil {
                 return false
             }
+        case .remotePC:
+            if min(origW, origH) < 16 {
+                return false
+            }
+            if !RemotePCUpscalerRegistrySnapshot.endpointConfig().isConfigured
+                && config.remotePC.offlineFallback != .fallbackLocalEngine {
+                return false
+            }
         }
 
         // 所有合规超分输出均可落盘至磁盘 L2 缓存，不再受单张未压缩 RGBA 内存阈值阻断预超分
         return true
+    }
+
+    private func effectiveValidationScale(origW: Int, origH: Int, config: ImageUpscalerConfig) -> Int {
+        let rawScale = max(1, config.outputScaleFactor)
+        guard config.model == .remotePC else { return rawScale }
+        let maxEdge = config.bypassSizeLimit
+            ? min(ImageUpscalerConfig.hardMaxOutputDimension, max(config.remotePC.maxOutputLongEdge, 6144))
+            : config.remotePC.maxOutputLongEdge
+        let longEdge = max(1, max(origW, origH))
+        let cappedRatio = max(1, min(rawScale, maxEdge / longEdge))
+        return cappedRatio
     }
 
     /// 对漫画单页执行超分（若命中缓存则瞬时返回；若后台正在预热同一页则直接合并承接）
@@ -686,6 +707,7 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
         pageKey: String,
         config: ImageUpscalerConfig,
         isEnabled: Bool = true,
+        priority: Int = 0,
         progress: (@Sendable (String) -> Void)? = nil
     ) async -> ProcessedPageImage {
         let origSize = pixelSize(of: image)
@@ -719,12 +741,14 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
         }
 
         // 3. 防溢出尺寸保护 + 硬件天花板 + 实时可用内存守卫
+        let validationScale = effectiveValidationScale(origW: origW, origH: origH, config: config)
         do {
             _ = try UpscalerRuntimeGuard.shared.validateMemoryAndDimensions(
                 width: origW,
                 height: origH,
-                scale: scale,
-                bypassSizeLimit: config.bypassSizeLimit
+                scale: validationScale,
+                bypassSizeLimit: config.bypassSizeLimit,
+                workingOverheadBytes: config.model == .remotePC ? 24 * 1024 * 1024 : 96 * 1024 * 1024
             )
         } catch {
             return ProcessedPageImage(
@@ -777,7 +801,7 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
             )
         }
 
-        if Task.isCancelled || !UpscalerRuntimeGuard.shared.isGPUExecutionPermitted {
+        if Task.isCancelled || (config.model != .remotePC && !UpscalerRuntimeGuard.shared.isGPUExecutionPermitted) {
             return ProcessedPageImage(
                 image: image,
                 originalSize: origSize,
@@ -793,9 +817,11 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
         let (entry, replayProgress) = registerOrJoinInFlight(
             keyString: keyString,
             cacheKey: cacheKey,
+            pageKey: pageKey,
             image: image,
             origSize: origSize,
             config: config,
+            priority: priority,
             waiterID: waiterID,
             waiter: waiter,
             progress: progress
@@ -828,9 +854,11 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
     private func registerOrJoinInFlight(
         keyString: String,
         cacheKey: NSString,
+        pageKey: String,
         image: UIImage,
         origSize: CGSize,
         config: ImageUpscalerConfig,
+        priority: Int,
         waiterID: UUID,
         waiter: CancellableUpscaleWaiter,
         progress: (@Sendable (String) -> Void)?
@@ -860,7 +888,9 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
                 origSize: origSize,
                 cacheKey: cacheKey,
                 keyString: keyString,
+                pageKey: pageKey,
                 config: config,
+                priority: priority,
                 entry: newEntry
             )
             self.finishInFlight(key: keyString, entry: newEntry, result: result)
@@ -873,12 +903,17 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
         origSize: CGSize,
         cacheKey: NSString,
         keyString: String,
+        pageKey: String,
         config: ImageUpscalerConfig,
+        priority: Int,
         entry: InFlightUpscaleEntry
     ) async -> ProcessedPageImage {
         let start = CFAbsoluteTimeGetCurrent()
         do {
             let enhanced: UIImage
+            var appliedModel: ImageUpscalerModel = config.model
+            var customNotice: String? = nil
+
             switch config.model {
             case .anime4k:
                 enhanced = try await Anime4kService.shared.enhance(
@@ -916,6 +951,19 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
                         self?.broadcastProgress(pct, entry: entry)
                     }
                 )
+            case .remotePC:
+                let remoteOut = try await RemotePCUpscalerService.shared.enhance(
+                    image: image,
+                    pageKey: pageKey,
+                    config: config,
+                    priority: priority,
+                    progress: { [weak self] pct in
+                        self?.broadcastProgress(pct, entry: entry)
+                    }
+                )
+                enhanced = remoteOut.image
+                appliedModel = remoteOut.appliedModel
+                customNotice = remoteOut.notice
             }
 
             // 在后台线程预解码并提前上传 IOSurface 共享显存，确保主线程显示超清大图时 0ms 无阻塞提交
@@ -934,7 +982,8 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
                 originalSize: origSize,
                 outputSize: outSize,
                 elapsedMs: elapsedMs,
-                appliedModel: config.model
+                appliedModel: appliedModel,
+                notice: customNotice
             )
         } catch is CancellationError {
             let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - start) * 1000)

@@ -12,6 +12,7 @@ public struct SettingsView: View {
     @ObservedObject private var webdavStore = WebDAVServerStore.shared
     @ObservedObject private var translationManager = MangaTranslationManager.shared
     @ObservedObject private var flagshipModelStore = FlagshipUpscalerModelStore.shared
+    @ObservedObject private var pcStore = RemotePCUpscalerStore.shared
 
     @State private var cacheSizeText = "计算中..."
     @State private var offlineSizeText = "0.0 MB"
@@ -177,12 +178,12 @@ public struct SettingsView: View {
                     Toggle("启用 AI 画质增强（会有额外功耗）", isOn: $store.enableImageUpscaler)
 
                     if store.enableImageUpscaler {
-                        Picker("预设模式 (引擎)", selection: $store.upscalerConfig.model) {
-                            ForEach(ImageUpscalerModel.allCases) { model in
-                                Text(model.displayName).tag(model)
-                            }
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("超分引擎")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            UpscalerEngineSelectorBar(selection: $store.upscalerConfig.model)
                         }
-                        .pickerStyle(.segmented)
 
                         switch store.upscalerConfig.model {
                         case .anime4k:
@@ -222,6 +223,24 @@ public struct SettingsView: View {
                                     }
                                 }
                             }
+                        case .remotePC:
+                            if pcStore.models.isEmpty {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "desktopcomputer")
+                                        .foregroundStyle(.green)
+                                    Text(pcStore.endpoint.isConfigured ? "请进入「PC 显卡算力控制台」连接电脑刷新模型库" : "请进入「PC 显卡算力控制台」绑定电脑或从 WebDAV 导入主机")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            } else {
+                                Picker("电脑端显卡模型", selection: $store.upscalerConfig.remotePC.modelID) {
+                                    Text("自动选择首个模型").tag("")
+                                    ForEach(pcStore.models) { item in
+                                        Text("\(item.name) (\(item.scale)x)")
+                                            .tag(item.id)
+                                    }
+                                }
+                            }
                         }
 
                         NavigationLink(destination: FlagshipUpscalerStoreView()) {
@@ -235,6 +254,20 @@ public struct SettingsView: View {
                                 )
                                     .font(.footnote)
                                     .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+
+                        NavigationLink(destination: RemotePCUpscalerConfigView()) {
+                            HStack {
+                                Label("PC 显卡算力控制台", systemImage: "desktopcomputer")
+                                Spacer()
+                                Text(
+                                    pcStore.healthStatus?.gpu
+                                        ?? (pcStore.endpoint.isConfigured ? pcStore.endpoint.summaryAddress : "RTX 3060 / chaiNNer 协同")
+                                )
+                                    .font(.footnote)
+                                    .foregroundStyle(pcStore.healthStatus != nil ? .green : .secondary)
                                     .lineLimit(1)
                             }
                         }

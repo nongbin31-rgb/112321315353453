@@ -6,6 +6,7 @@ public struct ReaderImageUpscalerConfigView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var flagshipModelStore = FlagshipUpscalerModelStore.shared
+    @ObservedObject private var pcStore = RemotePCUpscalerStore.shared
 
     /// 用于实时预览的原始参考图像
     public let imageForPreview: UIImage
@@ -36,6 +37,7 @@ public struct ReaderImageUpscalerConfigView: View {
     @State private var showingAnime4KFAQ: Bool = false
     @State private var showingUpscalerFAQ: Bool = false
     @State private var showingFlagshipStore: Bool = false
+    @State private var showingRemotePCConfig: Bool = false
 
     /// 真实有效的预览图像（具备自动兜底回退样张机制）
     private var activeImage: UIImage {
@@ -324,6 +326,13 @@ public struct ReaderImageUpscalerConfigView: View {
                         .environment(\.appVisualTheme, store.appVisualTheme)
                 }
             }
+            .sheet(isPresented: $showingRemotePCConfig) {
+                CompatNavigationContainer {
+                    RemotePCUpscalerConfigView(isPresentedModally: true)
+                        .environmentObject(store)
+                        .environment(\.appVisualTheme, store.appVisualTheme)
+                }
+            }
             .task {
                 // 首次进入时自动运行一次预览
                 triggerPreviewEnhance()
@@ -356,13 +365,8 @@ public struct ReaderImageUpscalerConfigView: View {
 
             Divider().background(Color.white.opacity(0.2))
 
-            // 引擎切换：Anime4K / Anime4K AI / Waifu2x
-            Picker("超分引擎", selection: $store.upscalerConfig.model) {
-                ForEach(ImageUpscalerModel.allCases) { m in
-                    Text(m.displayName).tag(m)
-                }
-            }
-            .pickerStyle(.segmented)
+            // 引擎切换：Anime4K / Anime4K AI / Waifu2x / 旗舰 AI / PC 显卡
+            UpscalerEngineSelectorBar(selection: $store.upscalerConfig.model, darkOverlayStyle: true)
 
             // 各引擎专属参数
             switch store.upscalerConfig.model {
@@ -374,6 +378,8 @@ public struct ReaderImageUpscalerConfigView: View {
                 waifu2xSettingsSection
             case .flagshipCoreML:
                 flagshipCoreMLSettingsSection
+            case .remotePC:
+                remotePCSettingsSection
             }
 
             // 高清原图智能跳过
@@ -601,6 +607,70 @@ public struct ReaderImageUpscalerConfigView: View {
         }
     }
 
+    // MARK: - 远程 PC 显卡算力配置项
+
+    private var remotePCSettingsSection: some View {
+        let modelList = pcStore.models
+        let activeDesc = RemotePCUpscalerRegistrySnapshot.model(for: store.upscalerConfig.remotePC.modelID)
+
+        return VStack(spacing: 8) {
+            HStack {
+                Text("电脑显卡推理")
+                    .font(.subheadline)
+                    .foregroundColor(.white.opacity(0.9))
+                Spacer()
+                if let h = pcStore.healthStatus {
+                    Text("\(h.gpu) · \(activeDesc?.scale ?? 2)x")
+                        .font(.caption)
+                        .foregroundColor(.green)
+                        .lineLimit(1)
+                } else {
+                    Text(pcStore.endpoint.summaryAddress)
+                        .font(.caption)
+                        .foregroundColor(pcStore.endpoint.isConfigured ? .cyan : .orange)
+                        .lineLimit(1)
+                }
+            }
+
+            if !modelList.isEmpty {
+                Picker("PC 模型", selection: $store.upscalerConfig.remotePC.modelID) {
+                    Text("自动选择首个模型").tag("")
+                    ForEach(modelList) { item in
+                        Text("\(item.name) (\(item.scale)x)")
+                            .tag(item.id)
+                    }
+                }
+                .pickerStyle(.menu)
+                .tint(.white)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Color.white.opacity(0.1))
+                .cornerRadius(8)
+            }
+
+            Button {
+                showingRemotePCConfig = true
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "desktopcomputer")
+                        .font(.caption.weight(.semibold))
+                    Text(modelList.isEmpty ? "配置电脑 IP / 绑定 WebDAV 与拉取 chaiNNer 模型库" : "PC 显卡算力控制台（已发现 \(modelList.count) 个模型）")
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption2)
+                        .foregroundColor(.white.opacity(0.6))
+                }
+                .foregroundColor(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
     // MARK: - 执行单次超分并更新状态
 
     private func triggerPreviewEnhance() {
@@ -683,6 +753,20 @@ public struct ReaderImageUpscalerConfigView: View {
                         }
                     }
                 )
+            case .remotePC:
+                let remoteOut = try await RemotePCUpscalerService.shared.enhance(
+                    image: target,
+                    pageKey: "preview://\(Int(target.size.width))x\(Int(target.size.height))",
+                    config: store.upscalerConfig,
+                    priority: 0,
+                    progress: { pct in
+                        DispatchQueue.main.async {
+                            guard self.previewGeneration == generation else { return }
+                            self.enhanceProgressText = pct
+                        }
+                    }
+                )
+                result = remoteOut.image
             }
 
             guard !Task.isCancelled else { return }
@@ -757,7 +841,15 @@ public struct ReaderImageUpscalerConfigView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("5. 智能输出像素保护与高清原图自动跳过")
+                        Text("5. PC 显卡算力（RTX 显卡 / chaiNNer 协同超分）")
+                            .font(.headline)
+                        Text("在电脑端启动轻量超分服务后，手机可直接借助电脑显卡运行满血版 MangaJaNai、RealPLKSR、DAT2、HAT 等任意 PyTorch 模型，搭配同机 WebDAV 还可实现 0 上传硬盘直读，电脑离线时支持无缝降级为手机端模型。")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("6. 智能输出像素保护与高清原图自动跳过")
                             .font(.headline)
                         Text("默认限制输出 ≤ 4800 万像素（等价 2x 时 12M 输入 / 4x 时 3M 输入）以防爆内存；同时可按原图宽度开启「高清原图跳过」，仅对低清模糊页执行超分，兼顾画质与续航。")
                             .font(.subheadline)

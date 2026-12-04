@@ -3574,6 +3574,7 @@ private struct ReaderUpscalerSheet: View {
     var onOpenAdvancedConfig: () -> Void
     var onOpenImageFilter: () -> Void
     @ObservedObject private var flagshipModelStore = FlagshipUpscalerModelStore.shared
+    @ObservedObject private var pcStore = RemotePCUpscalerStore.shared
 
     private var tapTurnDirectionSummary: String {
         if layoutMode.isVerticalPaged {
@@ -3773,12 +3774,12 @@ private struct ReaderUpscalerSheet: View {
                     }
                     Toggle("解除超分尺寸限制（慎用）", isOn: $config.bypassSizeLimit)
 
-                    Picker("超分引擎", selection: $config.model) {
-                        ForEach(ImageUpscalerModel.allCases) { model in
-                            Text(model.displayName).tag(model)
-                        }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("超分引擎")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        UpscalerEngineSelectorBar(selection: $config.model)
                     }
-                    .pickerStyle(.segmented)
 
                     if config.model == .flagshipCoreML {
                         if flagshipModelStore.installedOrderedList.isEmpty {
@@ -3797,6 +3798,24 @@ private struct ReaderUpscalerSheet: View {
                                 }
                             }
                         }
+                    } else if config.model == .remotePC {
+                        if pcStore.models.isEmpty {
+                            HStack(spacing: 8) {
+                                Image(systemName: "desktopcomputer")
+                                    .foregroundStyle(.green)
+                                Text(pcStore.endpoint.isConfigured ? "请点击下方刷新电脑端模型库" : "请点击下方设置电脑 IP 或从 WebDAV 一键导入")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } else {
+                            Picker("电脑端模型", selection: $config.remotePC.modelID) {
+                                Text("自动选择首个模型").tag("")
+                                ForEach(pcStore.models) { item in
+                                    Text("\(item.name) (\(item.scale)x)")
+                                        .tag(item.id)
+                                }
+                            }
+                        }
                     }
 
                     NavigationLink(destination: FlagshipUpscalerStoreView()) {
@@ -3811,6 +3830,21 @@ private struct ReaderUpscalerSheet: View {
                             )
                                 .font(.caption)
                                 .foregroundColor(.secondary)
+                        }
+                    }
+
+                    NavigationLink(destination: RemotePCUpscalerConfigView()) {
+                        HStack {
+                            Image(systemName: "desktopcomputer")
+                            Text("PC 显卡算力控制台")
+                            Spacer()
+                            Text(
+                                pcStore.healthStatus?.gpu
+                                    ?? (pcStore.endpoint.isConfigured ? pcStore.endpoint.summaryAddress : "RTX 3060 / chaiNNer")
+                            )
+                                .font(.caption)
+                                .foregroundColor(pcStore.healthStatus != nil ? .green : .secondary)
+                                .lineLimit(1)
                         }
                     }
 

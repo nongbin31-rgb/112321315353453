@@ -9,6 +9,7 @@ public enum ImageUpscalerModel: String, Codable, CaseIterable, Identifiable {
     case anime4kCoreML = "anime4kCoreML"
     case waifu2x = "waifu2x"
     case flagshipCoreML = "flagshipCoreML"
+    case remotePC = "remotePC"
 
     public var id: String { rawValue }
 
@@ -19,6 +20,7 @@ public enum ImageUpscalerModel: String, Codable, CaseIterable, Identifiable {
         case .anime4kCoreML: return "Anime4K AI"
         case .waifu2x: return "Waifu2x"
         case .flagshipCoreML: return "旗舰 AI"
+        case .remotePC: return "PC 显卡"
         }
     }
 
@@ -32,6 +34,8 @@ public enum ImageUpscalerModel: String, Codable, CaseIterable, Identifiable {
             return "基于 Apple Neural Engine / CoreML 深度卷积网络，印刷级 2x 无损放大与降噪"
         case .flagshipCoreML:
             return "支持按需下载的开源新一代旗舰模型（SPAN / MangaJaNai / Real-CUGAN / RealPLKSR / Anime6B），ANE 原生 FP16 加速"
+        case .remotePC:
+            return "将超分运算交给电脑 RTX 显卡（直接复用 chaiNNer 原生权重库），WebDAV 同机漫画 0 上传硬盘直读，满血运行 DAT2 / HAT / RealPLKSR"
         }
     }
 }
@@ -605,6 +609,104 @@ public struct FlagshipUpscalerManifest: Codable, Sendable {
     public let models: [FlagshipUpscalerModelDescriptor]
 }
 
+// MARK: - 3.7 远程 PC 显卡算力超分配置模型
+
+public enum RemotePCOutputFormat: String, Codable, CaseIterable, Identifiable, Sendable {
+    case webp = "webp"
+    case jpeg = "jpeg"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .webp: return "WebP 高清高压缩（推荐）"
+        case .jpeg: return "JPEG 兼容极速"
+        }
+    }
+}
+
+public enum RemotePCOfflineFallbackMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case showOriginal = "showOriginal"
+    case fallbackLocalEngine = "fallbackLocalEngine"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .showOriginal: return "显示原图并轻提示"
+        case .fallbackLocalEngine: return "自动切回手机端轻量 AI"
+        }
+    }
+}
+
+public struct RemotePCInferenceConfig: Codable, Equatable, Hashable, Sendable {
+    /// 电脑端默认/全彩主力模型 ID（或模型名称）
+    public var modelID: String
+    /// 自动探测为黑白日漫页面时选用的专精模型 ID
+    public var bwModelID: String
+    /// 是否启用黑白/全彩页面自动双模型路由
+    public var autoRouteBW: Bool
+    /// 是否开启墨线压黑与泛黄去灰增强
+    public var inkEnhance: Bool
+    /// 回传图片编码格式（webp / jpeg）
+    public var outputFormat: RemotePCOutputFormat
+    /// 压缩质量（70 ~ 98）
+    public var outputQuality: Int
+    /// 回传最长边安全上限（防 4x 超出手机解码安全边界，默认 4096）
+    public var maxOutputLongEdge: Int
+    /// 电脑不可达时的降级策略
+    public var offlineFallback: RemotePCOfflineFallbackMode
+
+    private enum CodingKeys: String, CodingKey {
+        case modelID
+        case bwModelID
+        case autoRouteBW
+        case inkEnhance
+        case outputFormat
+        case outputQuality
+        case maxOutputLongEdge
+        case offlineFallback
+    }
+
+    public init(
+        modelID: String = "",
+        bwModelID: String = "",
+        autoRouteBW: Bool = true,
+        inkEnhance: Bool = false,
+        outputFormat: RemotePCOutputFormat = .webp,
+        outputQuality: Int = 90,
+        maxOutputLongEdge: Int = 4096,
+        offlineFallback: RemotePCOfflineFallbackMode = .fallbackLocalEngine
+    ) {
+        self.modelID = modelID
+        self.bwModelID = bwModelID
+        self.autoRouteBW = autoRouteBW
+        self.inkEnhance = inkEnhance
+        self.outputFormat = outputFormat
+        self.outputQuality = min(max(outputQuality, 65), 100)
+        self.maxOutputLongEdge = max(1600, maxOutputLongEdge)
+        self.offlineFallback = offlineFallback
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.modelID = try c.decodeIfPresent(String.self, forKey: .modelID) ?? ""
+        self.bwModelID = try c.decodeIfPresent(String.self, forKey: .bwModelID) ?? ""
+        self.autoRouteBW = try c.decodeIfPresent(Bool.self, forKey: .autoRouteBW) ?? true
+        self.inkEnhance = try c.decodeIfPresent(Bool.self, forKey: .inkEnhance) ?? false
+        self.outputFormat = try c.decodeIfPresent(RemotePCOutputFormat.self, forKey: .outputFormat) ?? .webp
+        self.outputQuality = min(max(try c.decodeIfPresent(Int.self, forKey: .outputQuality) ?? 90, 65), 100)
+        self.maxOutputLongEdge = max(1600, try c.decodeIfPresent(Int.self, forKey: .maxOutputLongEdge) ?? 4096)
+        self.offlineFallback = try c.decodeIfPresent(RemotePCOfflineFallbackMode.self, forKey: .offlineFallback) ?? .fallbackLocalEngine
+    }
+
+    public var cacheSignature: String {
+        let m = modelID.isEmpty ? "auto" : modelID
+        let bw = (autoRouteBW && !bwModelID.isEmpty) ? bwModelID : "none"
+        return "\(m)_\(bw)_\(inkEnhance ? 1 : 0)_\(outputFormat.rawValue)_\(outputQuality)_\(maxOutputLongEdge)"
+    }
+}
+
 /// 智能跳过高清原图宽度阈值（原图宽度达标时自动跳过放大超分，省电省内存）
 public enum UpscalerSmartSkipThreshold: Int, Codable, CaseIterable, Identifiable {
     case disabled = 0
@@ -637,6 +739,8 @@ public struct ImageUpscalerConfig: Codable, Equatable, Hashable {
     public var waifu2x: Waifu2xModel
     /// 旗舰按需下载 CoreML 模型 ID（对应 FlagshipUpscalerModelStore）
     public var flagshipModelID: String
+    /// 远程 PC 显卡推理配置（对应 RemotePCUpscalerStore）
+    public var remotePC: RemotePCInferenceConfig
     /// 是否解除超分尺寸限制（默认关闭：按输出总像素智能保护；开启后跳过软件尺寸拦截）
     public var bypassSizeLimit: Bool
     /// 智能跳过高清原图宽度阈值（0 表示关闭；非 0 时原图宽度 ≥ 阈值且放大倍率 > 1 则自动跳过超分）
@@ -681,6 +785,7 @@ public struct ImageUpscalerConfig: Codable, Equatable, Hashable {
         case anime4kCoreML
         case waifu2x
         case flagshipModelID
+        case remotePC
         case bypassSizeLimit
         case smartSkipMinWidth
     }
@@ -691,6 +796,7 @@ public struct ImageUpscalerConfig: Codable, Equatable, Hashable {
         anime4kCoreML: Anime4kCoreMLModel = .perset2x_a_a_fast,
         waifu2x: Waifu2xModel = .anime_noise1_scale2x,
         flagshipModelID: String = FlagshipUpscalerModelDescriptor.defaultModelID,
+        remotePC: RemotePCInferenceConfig = RemotePCInferenceConfig(),
         bypassSizeLimit: Bool = false,
         smartSkipMinWidth: Int = 0
     ) {
@@ -699,6 +805,7 @@ public struct ImageUpscalerConfig: Codable, Equatable, Hashable {
         self.anime4kCoreML = anime4kCoreML
         self.waifu2x = waifu2x
         self.flagshipModelID = flagshipModelID
+        self.remotePC = remotePC
         self.bypassSizeLimit = bypassSizeLimit
         self.smartSkipMinWidth = smartSkipMinWidth
     }
@@ -710,6 +817,7 @@ public struct ImageUpscalerConfig: Codable, Equatable, Hashable {
         self.anime4kCoreML = try container.decodeIfPresent(Anime4kCoreMLModel.self, forKey: .anime4kCoreML) ?? .perset2x_a_a_fast
         self.waifu2x = try container.decodeIfPresent(Waifu2xModel.self, forKey: .waifu2x) ?? .anime_noise1_scale2x
         self.flagshipModelID = try container.decodeIfPresent(String.self, forKey: .flagshipModelID) ?? FlagshipUpscalerModelDescriptor.defaultModelID
+        self.remotePC = try container.decodeIfPresent(RemotePCInferenceConfig.self, forKey: .remotePC) ?? RemotePCInferenceConfig()
         self.bypassSizeLimit = try container.decodeIfPresent(Bool.self, forKey: .bypassSizeLimit) ?? false
         self.smartSkipMinWidth = try container.decodeIfPresent(Int.self, forKey: .smartSkipMinWidth) ?? 0
     }
@@ -725,6 +833,8 @@ public struct ImageUpscalerConfig: Codable, Equatable, Hashable {
             return 2
         case .flagshipCoreML:
             return FlagshipUpscalerModelRegistrySnapshot.scaleFactor(for: flagshipModelID)
+        case .remotePC:
+            return RemotePCUpscalerRegistrySnapshot.scaleFactor(for: remotePC.modelID)
         }
     }
 
@@ -738,6 +848,8 @@ public struct ImageUpscalerConfig: Codable, Equatable, Hashable {
             return "w2x_\(waifu2x.rawValue)"
         case .flagshipCoreML:
             return "flagship_\(flagshipModelID)"
+        case .remotePC:
+            return "rpc_\(remotePC.cacheSignature)"
         }
     }
 
@@ -761,6 +873,9 @@ public struct ImageUpscalerConfig: Codable, Equatable, Hashable {
         case .flagshipCoreML:
             let label = FlagshipUpscalerModelRegistrySnapshot.shortDisplayName(for: flagshipModelID)
             return "旗舰 AI · \(label)"
+        case .remotePC:
+            let label = RemotePCUpscalerRegistrySnapshot.shortDisplayName(for: remotePC.modelID)
+            return "PC 显卡 · \(label)"
         }
     }
 }

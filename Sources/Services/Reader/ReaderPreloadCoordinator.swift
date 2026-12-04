@@ -510,7 +510,8 @@ public final class ReaderPreloadCoordinator: ObservableObject {
                     image: originalImage,
                     pageKey: nextPage.imageURL,
                     config: upscalerSnapshot,
-                    isEnabled: true
+                    isEnabled: true,
+                    priority: 10
                 )
                 guard !Task.isCancelled else { return }
 
