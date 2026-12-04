@@ -26,12 +26,24 @@ import threading
 import time
 import traceback
 import urllib.parse
+import warnings
 import zipfile
 from collections import OrderedDict
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+# Suppress Windows modal DLL error popups (e.g. mismatched torchvision/image.pyd)
+# BEFORE importing torch / torchvision / spandrel.
+if sys.platform == "win32":
+    try:
+        import ctypes
+        ctypes.windll.kernel32.SetErrorMode(0x0001 | 0x0002 | 0x8000)
+    except Exception:
+        pass
+
+warnings.filterwarnings("ignore", message=".*Failed to load image Python extension.*")
 
 import numpy as np
 import torch
@@ -298,6 +310,13 @@ class ModelRegistry:
                 if not file_path.is_file():
                     continue
                 if file_path.suffix.lower() not in MODEL_EXTENSIONS:
+                    continue
+                # Skip tiny Python .pth path files (e.g. distutils-precedence.pth) or corrupt placeholders
+                try:
+                    file_size = file_path.stat().st_size
+                except OSError:
+                    continue
+                if file_size < 50 * 1024:
                     continue
                 try:
                     real_key = str(file_path.resolve()).lower()
