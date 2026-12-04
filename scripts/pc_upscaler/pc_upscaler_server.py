@@ -62,13 +62,26 @@ DEFAULT_CONFIG_PATH = Path(__file__).with_name("config.json")
 
 
 def default_config() -> Dict[str, Any]:
+    dirs = [str(Path.home() / "chaiNNer" / "models")]
+    # Auto-detect chaiNNer's recent PyTorch model directory if present on Windows
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        settings_path = Path(appdata) / "chaiNNer" / "settings.json"
+        if settings_path.exists():
+            try:
+                settings = json.loads(settings_path.read_text(encoding="utf-8"))
+                last_dirs = settings.get("storage", {}).get("lastDirectories", {})
+                pt_dir = last_dirs.get("chainner:pytorch:load_model-0")
+                if isinstance(pt_dir, str) and pt_dir.strip() and Path(pt_dir.strip()).exists():
+                    if pt_dir.strip() not in dirs:
+                        dirs.insert(0, pt_dir.strip())
+            except Exception:
+                pass
     return {
         "host": "0.0.0.0",
         "port": 9090,
         "token": "",
-        "modelDirs": [
-            str(Path.home() / "chaiNNer" / "models"),
-        ],
+        "modelDirs": [d for d in dirs if d and Path(d).exists()] or dirs,
         "comicRoot": "",
         "maxLoadedModels": 3,
         "preferFP16": True,
