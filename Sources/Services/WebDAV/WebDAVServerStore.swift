@@ -1,5 +1,41 @@
 import Foundation
 
+/// 线程安全后台镜像盒（脱离 @MainActor 隔离，供后台 actor 零阻塞读写服务器配置与公网回退标记）
+private final class WebDAVMirrorBox: @unchecked Sendable {
+    static let shared = WebDAVMirrorBox()
+
+    private let lock = NSLock()
+    private var mirroredServers: [String: WebDAVServerConfig] = [:]
+    private var usingPublicMap: [String: Bool] = [:]
+
+    func config(for serverID: String) -> WebDAVServerConfig? {
+        lock.lock()
+        let v = mirroredServers[serverID]
+        lock.unlock()
+        return v
+    }
+
+    func update(servers: [WebDAVServerConfig]) {
+        let map = Dictionary(uniqueKeysWithValues: servers.map { ($0.id, $0) })
+        lock.lock()
+        mirroredServers = map
+        lock.unlock()
+    }
+
+    func isUsingPublic(for serverID: String) -> Bool {
+        lock.lock()
+        let v = usingPublicMap[serverID] ?? false
+        lock.unlock()
+        return v
+    }
+
+    func setUsingPublic(_ isPublic: Bool, for serverID: String) {
+        lock.lock()
+        usingPublicMap[serverID] = isPublic
+        lock.unlock()
+    }
+}
+
 /// WebDAV 服务器配置全局管理仓库（UI 响应式订阅 + 后台线程安全即时读取）
 @MainActor
 public final class WebDAVServerStore: ObservableObject {
@@ -11,11 +47,6 @@ public final class WebDAVServerStore: ObservableObject {
     @Published public private(set) var activePublicServerIDs: Set<String> = []
 
     private static let storageKey = "keda_online_webdav_servers_v1"
-
-    // 后台线程安全镜像（供 WebDAVClient / OnlineImageLoader 等 actor 零 MainActor 阻塞读取）
-    private static let mirrorLock = NSLock()
-    private static var mirroredServers: [String: WebDAVServerConfig] = [:]
-    private static var usingPublicMap: [String: Bool] = [:]
 
     private weak var boundStore: AppStore?
 
@@ -134,34 +165,24 @@ public final class WebDAVServerStore: ObservableObject {
     // MARK: - 后台线程安全读取接口
 
     public nonisolated static func snapshotConfig(for serverID: String) -> WebDAVServerConfig? {
-        mirrorLock.lock()
-        let direct = mirroredServers[serverID]
-        mirrorLock.unlock()
-        if let direct {
+        if let direct = WebDAVMirrorBox.shared.config(for: serverID) {
             return direct
         }
         let persisted = loadPersistedServers()
-        updateMirror(servers: persisted)
+        WebDAVMirrorBox.shared.update(servers: persisted)
         return persisted.first(where: { $0.id == serverID })
     }
 
     public nonisolated static func isUsingPublicAddress(for serverID: String) -> Bool {
-        mirrorLock.lock()
-        let val = usingPublicMap[serverID] ?? false
-        mirrorLock.unlock()
-        return val
+        WebDAVMirrorBox.shared.isUsingPublic(for: serverID)
     }
 
     public nonisolated static func setStaticUsingPublicAddress(_ isUsingPublic: Bool, for serverID: String) {
-        mirrorLock.lock()
-        usingPublicMap[serverID] = isUsingPublic
-        mirrorLock.unlock()
+        WebDAVMirrorBox.shared.setUsingPublic(isUsingPublic, for: serverID)
     }
 
     private nonisolated static func updateMirror(servers: [WebDAVServerConfig]) {
-        mirrorLock.lock()
-        mirroredServers = Dictionary(uniqueKeysWithValues: servers.map { ($0.id, $0) })
-        mirrorLock.unlock()
+        WebDAVMirrorBox.shared.update(servers: servers)
     }
 
     private nonisolated static func persistServers(_ list: [WebDAVServerConfig]) {
