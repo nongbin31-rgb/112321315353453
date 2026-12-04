@@ -611,7 +611,6 @@ public struct ReaderImageUpscalerConfigView: View {
 
     private var remotePCSettingsSection: some View {
         let modelList = pcStore.models
-        let activeDesc = RemotePCUpscalerRegistrySnapshot.model(for: store.upscalerConfig.remotePC.modelID)
 
         return VStack(spacing: 8) {
             HStack {
@@ -620,7 +619,7 @@ public struct ReaderImageUpscalerConfigView: View {
                     .foregroundColor(.white.opacity(0.9))
                 Spacer()
                 if let h = pcStore.healthStatus {
-                    Text("\(h.gpu) · \(activeDesc?.scale ?? 2)x")
+                    Text("\(h.gpu) · \(store.upscalerConfig.outputScaleFactor)x")
                         .font(.caption)
                         .foregroundColor(.green)
                         .lineLimit(1)
@@ -647,6 +646,46 @@ public struct ReaderImageUpscalerConfigView: View {
                 .background(Color.white.opacity(0.1))
                 .cornerRadius(8)
             }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("输出放大倍率")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.white.opacity(0.88))
+                    Spacer()
+                    Text(store.upscalerConfig.remotePC.outputScaleMode.displayName)
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(.cyan)
+                }
+
+                HStack(spacing: 5) {
+                    ForEach(RemotePCOutputScaleMode.allCases) { mode in
+                        let selected = store.upscalerConfig.remotePC.outputScaleMode == mode
+                        Button {
+                            store.upscalerConfig.remotePC.outputScaleMode = mode
+                        } label: {
+                            Text(mode.shortName)
+                                .font(.caption2.weight(selected ? .bold : .medium))
+                                .foregroundColor(selected ? .white : .white.opacity(0.78))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(selected ? Color.blue : Color.white.opacity(0.12))
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                Text(store.upscalerConfig.remotePC.outputScaleMode.subtitle)
+                    .font(.caption2)
+                    .foregroundColor(.white.opacity(0.62))
+            }
+            .padding(10)
+            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack {

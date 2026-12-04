@@ -471,6 +471,23 @@ public struct RemotePCUpscalerConfigView: View {
                 }
 
                 HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("输出放大倍率")
+                            .font(.caption.weight(.semibold))
+                        Text(store.upscalerConfig.remotePC.outputScaleMode.subtitle)
+                            .font(.caption2)
+                            .foregroundStyle(palette.muted)
+                    }
+                    Spacer()
+                    Picker("输出倍率", selection: $store.upscalerConfig.remotePC.outputScaleMode) {
+                        ForEach(RemotePCOutputScaleMode.allCases) { mode in
+                            Text(mode.shortName).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                }
+
+                HStack {
                     Text("回传图像编码")
                         .font(.caption.weight(.semibold))
                     Spacer()

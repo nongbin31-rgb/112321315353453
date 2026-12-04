@@ -210,6 +210,26 @@ def encode_rgb_to_bytes(
     raise RuntimeError("Failed to encode output image (no Pillow/OpenCV support).")
 
 
+def resize_rgb_exact(
+    rgb: np.ndarray,
+    target_w: int,
+    target_h: int,
+) -> np.ndarray:
+    """Resizes RGB array to exact (target_w, target_h) with high-quality Lanczos/Area filtering."""
+    h, w = rgb.shape[:2]
+    tw = max(1, int(target_w))
+    th = max(1, int(target_h))
+    if w == tw and h == th:
+        return rgb
+    if HAS_PIL:
+        resized = Image.fromarray(rgb, mode="RGB").resize((tw, th), Image.Resampling.LANCZOS)
+        return np.asarray(resized, dtype=np.uint8)
+    if HAS_CV2:
+        interp = cv2.INTER_AREA if (tw < w or th < h) else cv2.INTER_LANCZOS4
+        return cv2.resize(rgb, (tw, th), interpolation=interp)
+    return rgb
+
+
 def resize_rgb_if_needed(
     rgb: np.ndarray,
     max_long_edge: int,
@@ -985,6 +1005,9 @@ class InferenceWorkerCoordinator:
         quality = int(p.get("quality", 90))
         max_long_edge = int(p.get("maxLongEdge", 4096))
         max_pixels = int(p.get("maxPixels", 32_000_000))
+        scale_mode = str(p.get("scaleMode", "native") or "native").strip().lower()
+        if scale_mode not in ("native", "2x_quality", "2x_fast", "1x_restore"):
+            scale_mode = "native"
 
         is_bw = False
         chosen_entry: Optional[ModelDescriptorEntry] = None
@@ -1001,9 +1024,26 @@ class InferenceWorkerCoordinator:
                 "Please place .pth or .safetensors weights inside your configured model directory."
             )
 
-        out_rgb, applied_scale = self.engine.infer(rgb, chosen_entry)
+        infer_input = rgb
+        model_native_scale = max(1, int(chosen_entry.scale or 2))
+        if scale_mode == "2x_fast" and model_native_scale > 2 and min(orig_w, orig_h) >= 320:
+            # Pre-downscale input so 4x model outputs ~2x directly, reducing GPU compute by ~75%
+            pre_ratio = 2.0 / float(model_native_scale)
+            pre_w = max(64, int(round(orig_w * pre_ratio)))
+            pre_h = max(64, int(round(orig_h * pre_ratio)))
+            infer_input = resize_rgb_exact(rgb, pre_w, pre_h)
+
+        out_rgb, applied_scale = self.engine.infer(infer_input, chosen_entry)
         if ink_enhance:
             out_rgb = apply_ink_enhance(out_rgb)
+
+        effective_scale = applied_scale
+        if scale_mode in ("2x_quality", "2x_fast"):
+            out_rgb = resize_rgb_exact(out_rgb, orig_w * 2, orig_h * 2)
+            effective_scale = 2
+        elif scale_mode == "1x_restore":
+            out_rgb = resize_rgb_exact(out_rgb, orig_w, orig_h)
+            effective_scale = 1
 
         out_rgb, clamped = resize_rgb_if_needed(
             out_rgb,
@@ -1017,7 +1057,8 @@ class InferenceWorkerCoordinator:
         headers = {
             "X-Inference-Ms": str(elapsed_ms),
             "X-Applied-Model": urllib.parse.quote(chosen_entry.name),
-            "X-Applied-Scale": str(applied_scale),
+            "X-Applied-Scale": str(effective_scale),
+            "X-Scale-Mode": scale_mode,
             "X-Original-Size": f"{orig_w}x{orig_h}",
             "X-Output-Size": f"{out_w}x{out_h}",
             "X-Routed-BW": "1" if is_bw else "0",
@@ -1218,6 +1259,7 @@ class UpscalerHTTPHandler(BaseHTTPRequestHandler):
                 "quality": int(opt("X-Output-Quality", "quality", 90)),
                 "maxLongEdge": int(opt("X-Max-Long-Edge", "maxLongEdge", self.state.cfg.get("defaultMaxLongEdge", 4096))),
                 "maxPixels": int(opt("X-Max-Pixels", "maxPixels", self.state.cfg.get("defaultMaxPixels", 32000000))),
+                "scaleMode": str(opt("X-Target-Scale-Mode", "scaleMode", "native")),
             }
 
             encoded, mime_type, extra_headers = self.state.coordinator.submit(
@@ -1235,9 +1277,10 @@ class UpscalerHTTPHandler(BaseHTTPRequestHandler):
             self.wfile.write(encoded)
             role = "PRELOAD" if priority > 0 else "CURRENT"
             model_disp = urllib.parse.unquote(extra_headers.get("X-Applied-Model", ""))
+            scale_disp = extra_headers.get("X-Scale-Mode", "native")
             print(
                 f"[GPU] [{role}] upload {extra_headers.get('X-Original-Size', '?')} -> "
-                f"{extra_headers.get('X-Output-Size', '?')} | {model_disp} | {extra_headers.get('X-Inference-Ms', '?')}ms",
+                f"{extra_headers.get('X-Output-Size', '?')} ({scale_disp}) | {model_disp} | {extra_headers.get('X-Inference-Ms', '?')}ms",
                 flush=True,
             )
         except BrokenPipeError:
@@ -1283,6 +1326,7 @@ class UpscalerHTTPHandler(BaseHTTPRequestHandler):
                 "quality": int(req_json.get("quality", 90)),
                 "maxLongEdge": int(req_json.get("maxLongEdge", self.state.cfg.get("defaultMaxLongEdge", 4096))),
                 "maxPixels": int(req_json.get("maxPixels", self.state.cfg.get("defaultMaxPixels", 32000000))),
+                "scaleMode": str(req_json.get("scaleMode", "native")),
             }
 
             encoded, mime_type, extra_headers = self.state.coordinator.submit(
@@ -1301,9 +1345,10 @@ class UpscalerHTTPHandler(BaseHTTPRequestHandler):
             self.wfile.write(encoded)
             role = "PRELOAD" if priority > 0 else "CURRENT"
             model_disp = urllib.parse.unquote(extra_headers.get("X-Applied-Model", ""))
+            scale_disp = extra_headers.get("X-Scale-Mode", "native")
             print(
                 f"[GPU] [{role}] disk-read {extra_headers.get('X-Original-Size', '?')} -> "
-                f"{extra_headers.get('X-Output-Size', '?')} | {model_disp} | {extra_headers.get('X-Inference-Ms', '?')}ms",
+                f"{extra_headers.get('X-Output-Size', '?')} ({scale_disp}) | {model_disp} | {extra_headers.get('X-Inference-Ms', '?')}ms",
                 flush=True,
             )
         except BrokenPipeError:

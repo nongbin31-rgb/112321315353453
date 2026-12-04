@@ -639,6 +639,47 @@ public enum RemotePCOfflineFallbackMode: String, Codable, CaseIterable, Identifi
     }
 }
 
+/// PC 显卡输出放大倍率策略
+public enum RemotePCOutputScaleMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case native = "native"
+    case scale2xQuality = "2x_quality"
+    case scale2xFast = "2x_fast"
+    case scale1xRestore = "1x_restore"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .native: return "跟随模型原生"
+        case .scale2xQuality: return "2x 画质 (超采样)"
+        case .scale2xFast: return "2x 极速 (预缩加速)"
+        case .scale1xRestore: return "1x 原尺寸修复"
+        }
+    }
+
+    public var shortName: String {
+        switch self {
+        case .native: return "跟随模型"
+        case .scale2xQuality: return "2x 画质"
+        case .scale2xFast: return "2x 极速"
+        case .scale1xRestore: return "1x 修复"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .native:
+            return "按模型原生倍率输出（2x 模型出 2x，4x 模型出 4x，受最大边长上限保护）"
+        case .scale2xQuality:
+            return "4x 模型满血重建后高质量缩回精确 2x：画质最锐利干净，手机体积仅 1/4"
+        case .scale2xFast:
+            return "4x 模型先预缩输入再放大，最终精确输出 2x：电脑耗时直降 3~4 倍"
+        case .scale1xRestore:
+            return "保持原图分辨率不放大，利用高阶模型专注去噪、去网点与文字锐化"
+        }
+    }
+}
+
 public struct RemotePCInferenceConfig: Codable, Equatable, Hashable, Sendable {
     /// 电脑端默认/全彩主力模型 ID（或模型名称）
     public var modelID: String
@@ -658,6 +699,8 @@ public struct RemotePCInferenceConfig: Codable, Equatable, Hashable, Sendable {
     public var offlineFallback: RemotePCOfflineFallbackMode
     /// PC 显卡后台顺序接力预超分页数（默认 4 页，范围 1...8）
     public var preloadAheadCount: Int
+    /// 输出放大倍率策略（跟随模型 / 2x 画质 / 2x 极速 / 1x 原尺寸修复）
+    public var outputScaleMode: RemotePCOutputScaleMode
 
     private enum CodingKeys: String, CodingKey {
         case modelID
@@ -669,6 +712,7 @@ public struct RemotePCInferenceConfig: Codable, Equatable, Hashable, Sendable {
         case maxOutputLongEdge
         case offlineFallback
         case preloadAheadCount
+        case outputScaleMode
     }
 
     public init(
@@ -680,7 +724,8 @@ public struct RemotePCInferenceConfig: Codable, Equatable, Hashable, Sendable {
         outputQuality: Int = 90,
         maxOutputLongEdge: Int = 4096,
         offlineFallback: RemotePCOfflineFallbackMode = .fallbackLocalEngine,
-        preloadAheadCount: Int = 4
+        preloadAheadCount: Int = 4,
+        outputScaleMode: RemotePCOutputScaleMode = .native
     ) {
         self.modelID = modelID
         self.bwModelID = bwModelID
@@ -691,6 +736,7 @@ public struct RemotePCInferenceConfig: Codable, Equatable, Hashable, Sendable {
         self.maxOutputLongEdge = max(1600, maxOutputLongEdge)
         self.offlineFallback = offlineFallback
         self.preloadAheadCount = min(max(preloadAheadCount, 1), 8)
+        self.outputScaleMode = outputScaleMode
     }
 
     public init(from decoder: Decoder) throws {
@@ -704,12 +750,14 @@ public struct RemotePCInferenceConfig: Codable, Equatable, Hashable, Sendable {
         self.maxOutputLongEdge = max(1600, try c.decodeIfPresent(Int.self, forKey: .maxOutputLongEdge) ?? 4096)
         self.offlineFallback = try c.decodeIfPresent(RemotePCOfflineFallbackMode.self, forKey: .offlineFallback) ?? .fallbackLocalEngine
         self.preloadAheadCount = min(max(try c.decodeIfPresent(Int.self, forKey: .preloadAheadCount) ?? 4, 1), 8)
+        self.outputScaleMode = try c.decodeIfPresent(RemotePCOutputScaleMode.self, forKey: .outputScaleMode) ?? .native
     }
 
     public var cacheSignature: String {
         let m = modelID.isEmpty ? "auto" : modelID
         let bw = (autoRouteBW && !bwModelID.isEmpty) ? bwModelID : "none"
-        return "\(m)_\(bw)_\(inkEnhance ? 1 : 0)_\(outputFormat.rawValue)_\(outputQuality)_\(maxOutputLongEdge)"
+        let scaleSuffix = outputScaleMode == .native ? "" : "_\(outputScaleMode.rawValue)"
+        return "\(m)_\(bw)_\(inkEnhance ? 1 : 0)_\(outputFormat.rawValue)_\(outputQuality)_\(maxOutputLongEdge)\(scaleSuffix)"
     }
 }
 
@@ -840,7 +888,14 @@ public struct ImageUpscalerConfig: Codable, Equatable, Hashable {
         case .flagshipCoreML:
             return FlagshipUpscalerModelRegistrySnapshot.scaleFactor(for: flagshipModelID)
         case .remotePC:
-            return RemotePCUpscalerRegistrySnapshot.scaleFactor(for: remotePC.modelID)
+            switch remotePC.outputScaleMode {
+            case .native:
+                return RemotePCUpscalerRegistrySnapshot.scaleFactor(for: remotePC.modelID)
+            case .scale2xQuality, .scale2xFast:
+                return 2
+            case .scale1xRestore:
+                return 1
+            }
         }
     }
 
@@ -881,7 +936,8 @@ public struct ImageUpscalerConfig: Codable, Equatable, Hashable {
             return "旗舰 AI · \(label)"
         case .remotePC:
             let label = RemotePCUpscalerRegistrySnapshot.shortDisplayName(for: remotePC.modelID)
-            return "PC 显卡 · \(label)"
+            let scaleSuffix = remotePC.outputScaleMode == .native ? "" : " · \(remotePC.outputScaleMode.shortName)"
+            return "PC 显卡 · \(label)\(scaleSuffix)"
         }
     }
 }

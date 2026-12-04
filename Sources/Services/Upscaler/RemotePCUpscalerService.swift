@@ -316,6 +316,7 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
             "X-Output-Quality": String(config.remotePC.outputQuality),
             "X-Max-Long-Edge": String(maxLongEdge),
             "X-Max-Pixels": String(maxPixels),
+            "X-Target-Scale-Mode": config.remotePC.outputScaleMode.rawValue,
         ]
         if let encodedModel = config.remotePC.modelID.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
            !config.remotePC.modelID.isEmpty {
@@ -373,6 +374,7 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
             "maxLongEdge": maxLongEdge,
             "maxPixels": maxPixels,
             "priority": priority,
+            "scaleMode": config.remotePC.outputScaleMode.rawValue,
         ]
         if let zipEntry {
             dict["zipEntry"] = zipEntry
@@ -522,6 +524,11 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
            let decodedModel = rawModel.removingPercentEncoding,
            !decodedModel.isEmpty {
             parts.append(decodedModel)
+        }
+        if let rawScaleMode = http.value(forHTTPHeaderField: "X-Scale-Mode"),
+           let mode = RemotePCOutputScaleMode(rawValue: rawScaleMode),
+           mode != .native {
+            parts.append(mode.shortName)
         }
         if http.value(forHTTPHeaderField: "X-Direct-Disk-Read") == "1" {
             parts.append("硬盘直读")

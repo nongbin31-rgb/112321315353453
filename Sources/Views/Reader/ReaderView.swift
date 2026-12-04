@@ -3834,6 +3834,12 @@ private struct ReaderUpscalerSheet: View {
                                 }
                             }
                         }
+
+                        Picker("输出放大倍率", selection: $config.remotePC.outputScaleMode) {
+                            ForEach(RemotePCOutputScaleMode.allCases) { mode in
+                                Text(mode.displayName).tag(mode)
+                            }
+                        }
                     }
 
                     NavigationLink(destination: FlagshipUpscalerStoreView()) {
