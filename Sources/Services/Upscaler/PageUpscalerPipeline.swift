@@ -971,11 +971,19 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
 
             let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - start) * 1000)
             let outSize = pixelSize(of: preparedEnhanced)
-            let cost = Int(outSize.width * outSize.height * 4)
-            if cost > 0 && cost <= Self.maxSingleCachedImageCost {
-                resultCache.setObject(preparedEnhanced, forKey: cacheKey, cost: cost)
+            let shouldPersistCache = (appliedModel == config.model)
+            if shouldPersistCache {
+                let cost = Int(outSize.width * outSize.height * 4)
+                if cost > 0 && cost <= Self.maxSingleCachedImageCost {
+                    resultCache.setObject(preparedEnhanced, forKey: cacheKey, cost: cost)
+                }
+                if priority > 0 && config.model == .remotePC {
+                    // PC 显卡后台多页接力预载：直接可靠写入手机磁盘缓存后再继续下一页，避免被暂存队列挤丢
+                    await storeToDiskCacheReliable(image: preparedEnhanced, keyString: keyString)
+                } else {
+                    storeToDiskCacheAsync(image: preparedEnhanced, keyString: keyString)
+                }
             }
-            storeToDiskCacheAsync(image: preparedEnhanced, keyString: keyString)
 
             return ProcessedPageImage(
                 image: preparedEnhanced,
@@ -1080,6 +1088,40 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
                     )
                     continuation.resume(returning: img)
                 }
+            }
+        }
+    }
+
+    /// 供 PC 显卡后台多页接力预载使用的可靠落盘方法：在后台队列立刻压缩写盘并执行 LRU 裁剪，避免连续预载时被 2 张暂存窗口挤丢
+    private func storeToDiskCacheReliable(image: UIImage, keyString: String) async {
+        let fileURL = diskFileURL(for: keyString)
+        let dir = diskCacheDirectory
+        let quality = Self.diskJpegQuality
+        let maxBytes = Self.maxDiskCacheBytes
+        let maxCount = Self.maxDiskCacheFileCount
+
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            diskQueue.async {
+                let hasEnoughMemoryForEncode: Bool
+                if let avail = UpscalerRuntimeGuard.shared.availableProcessMemoryBytes() {
+                    hasEnoughMemoryForEncode = avail >= 140 * 1024 * 1024
+                } else {
+                    hasEnoughMemoryForEncode = true
+                }
+
+                if hasEnoughMemoryForEncode {
+                    autoreleasepool {
+                        let fm = FileManager.default
+                        if !fm.fileExists(atPath: dir.path) {
+                            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                        }
+                        if let jpegData = image.jpegData(compressionQuality: quality) {
+                            try? jpegData.write(to: fileURL, options: .atomic)
+                            Self.trimDiskCacheIfNeeded(in: dir, maxBytes: maxBytes, maxCount: maxCount)
+                        }
+                    }
+                }
+                continuation.resume()
             }
         }
     }

@@ -94,6 +94,13 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
 
     private init() {}
 
+    /// 供后台多页接力预载判定：已配置电脑地址且当前不在离线冷却期内
+    public static func isReadyForBackgroundPreload() -> Bool {
+        let endpoint = RemotePCUpscalerRegistrySnapshot.endpointConfig()
+        guard endpoint.isConfigured else { return false }
+        return !RemotePCUpscalerRegistrySnapshot.isInOfflineCooldown()
+    }
+
     /// 执行一次远程超分（优先 WebDAV 同机 0 上传直读，未命中则无损转发原图字节流；不可达时按配置优雅降级）
     public func enhance(
         image: UIImage,
@@ -125,9 +132,11 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
             workingOverheadBytes: 24 * 1024 * 1024
         )
 
+        let isBackgroundPreload = priority > 0
+
         let endpoint = RemotePCUpscalerRegistrySnapshot.endpointConfig()
         guard endpoint.isConfigured else {
-            if config.remotePC.offlineFallback == .fallbackLocalEngine {
+            if !isBackgroundPreload && config.remotePC.offlineFallback == .fallbackLocalEngine {
                 return try await runLocalFallback(
                     image: image,
                     bypassSizeLimit: config.bypassSizeLimit,
@@ -138,15 +147,17 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
             throw RemotePCUpscalerError.notConfigured
         }
 
-        // 若刚刚发现电脑关机/失联且处于冷却期且已开启本地降级，直接零等待切到本地
-        if RemotePCUpscalerRegistrySnapshot.isInOfflineCooldown(),
-           config.remotePC.offlineFallback == .fallbackLocalEngine {
-            return try await runLocalFallback(
-                image: image,
-                bypassSizeLimit: config.bypassSizeLimit,
-                reason: "电脑离线，已启用端侧替补",
-                progress: progress
-            )
+        // 若刚刚发现电脑关机/失联且处于冷却期：前台按偏好零等待切端侧，后台预载直接暂停不耗手机算力
+        if RemotePCUpscalerRegistrySnapshot.isInOfflineCooldown() {
+            if !isBackgroundPreload && config.remotePC.offlineFallback == .fallbackLocalEngine {
+                return try await runLocalFallback(
+                    image: image,
+                    bypassSizeLimit: config.bypassSizeLimit,
+                    reason: "电脑离线，已启用端侧替补",
+                    progress: progress
+                )
+            }
+            throw RemotePCUpscalerError.offline("电脑处于离线冷却期")
         }
 
         progress?(priority == 0 ? "连接电脑显卡..." : "预载排队...")
@@ -222,10 +233,10 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            // 若属于网络离线/超时类错误，记录短暂冷却并按用户偏好降级
+            // 若属于网络离线/超时类错误，记录短暂冷却；仅前台页按用户偏好降级，后台预载绝不偷跑端侧模型
             if Self.isConnectivityError(error) {
                 RemotePCUpscalerRegistrySnapshot.markOfflineCooldown(seconds: 12.0)
-                if config.remotePC.offlineFallback == .fallbackLocalEngine {
+                if !isBackgroundPreload && config.remotePC.offlineFallback == .fallbackLocalEngine {
                     return try await runLocalFallback(
                         image: image,
                         bypassSizeLimit: config.bypassSizeLimit,

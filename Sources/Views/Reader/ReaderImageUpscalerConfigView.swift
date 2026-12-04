@@ -648,6 +648,48 @@ public struct ReaderImageUpscalerConfigView: View {
                 .cornerRadius(8)
             }
 
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("后台预超分页数")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.white.opacity(0.88))
+                    Spacer()
+                    Text("向后 \(store.upscalerConfig.remotePC.preloadAheadCount) 页")
+                        .font(.caption.weight(.bold).monospacedDigit())
+                        .foregroundColor(.green)
+                }
+
+                HStack(spacing: 5) {
+                    ForEach(1...8, id: \.self) { count in
+                        let selected = store.upscalerConfig.remotePC.preloadAheadCount == count
+                        Button {
+                            store.upscalerConfig.remotePC.preloadAheadCount = count
+                        } label: {
+                            Text("\(count)")
+                                .font(.caption2.weight(selected ? .bold : .medium).monospacedDigit())
+                                .foregroundColor(selected ? .white : .white.opacity(0.78))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(selected ? Color.green : Color.white.opacity(0.12))
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                Text(
+                    store.enableUpscalerPreload
+                        ? "电脑空闲时顺序接力提前超分并写入手机磁盘缓存，不耗手机算力；翻页时当前页自动插队优先。"
+                        : "当前已关闭“空闲预热超分”总开关，请在阅读设置或系统设置中开启后生效。"
+                )
+                .font(.caption2)
+                .foregroundColor(store.enableUpscalerPreload ? .white.opacity(0.62) : .orange.opacity(0.9))
+            }
+            .padding(10)
+            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
             Button {
                 showingRemotePCConfig = true
             } label: {

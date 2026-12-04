@@ -501,7 +501,24 @@ public struct SettingsView: View {
                     }
 
                     if store.readerPreloadMode.isEnabled {
-                        Toggle("空闲预热下一页 AI 超分", isOn: $store.enableUpscalerPreload)
+                        Toggle(
+                            store.upscalerConfig.model == .remotePC ? "空闲预热 AI 超分（PC 接力）" : "空闲预热下一页 AI 超分",
+                            isOn: $store.enableUpscalerPreload
+                        )
+                        if store.enableUpscalerPreload && store.upscalerConfig.model == .remotePC {
+                            Stepper(
+                                value: $store.upscalerConfig.remotePC.preloadAheadCount,
+                                in: 1...8
+                            ) {
+                                HStack {
+                                    Text("PC 预超分页数")
+                                    Spacer()
+                                    Text("向后 \(store.upscalerConfig.remotePC.preloadAheadCount) 页")
+                                        .font(.subheadline.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
                         Toggle("章末自动预载下一话", isOn: $store.preloadNextChapter)
                     }
                 } header: {
@@ -509,7 +526,7 @@ public struct SettingsView: View {
                         .textCase(nil)
                 } footer: {
                     if store.readerPreloadMode.isEnabled {
-                        Text("顺读方向自动预下载临近页面以消除翻页等待；启用 AI 画质增强时会在当前页渲染完成后静默预热下一页。低电量、机身过热或内存紧张时将自动暂停后台超分预热。")
+                        Text("顺读方向自动预下载临近页面以消除翻页等待；启用 AI 画质增强时会在当前页渲染完成后静默预热后续页面（端侧引擎默认预热 1 页，PC 显卡模式支持向后 1~8 页顺序接力并落盘缓存）。")
                     } else {
                         Text("已关闭预载入：仅在翻到对应页时才发起下载与超分，最省流量与电量。")
                     }

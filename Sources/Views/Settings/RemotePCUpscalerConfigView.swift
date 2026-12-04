@@ -495,6 +495,23 @@ public struct RemotePCUpscalerConfigView: View {
                 }
 
                 HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("后台预超分页数")
+                            .font(.caption.weight(.semibold))
+                        Text("利用电脑空闲显卡提前接力超分后续页面并缓存至手机磁盘")
+                            .font(.caption2)
+                            .foregroundStyle(palette.muted)
+                    }
+                    Spacer()
+                    Picker("预超分页数", selection: $store.upscalerConfig.remotePC.preloadAheadCount) {
+                        ForEach(1...8, id: \.self) { count in
+                            Text(count == 4 ? "4 页 (推荐)" : "\(count) 页").tag(count)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                }
+
+                HStack {
                     Text("电脑未开机或失联时")
                         .font(.caption.weight(.semibold))
                     Spacer()

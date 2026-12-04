@@ -1132,7 +1132,7 @@ public struct ReaderView: View {
     }
 
     private var preloadSettingsSignature: String {
-        "\(store.readerPreloadMode.rawValue)::\(store.enableImageUpscaler)::\(store.enableUpscalerPreload)::\(store.upscalerConfig.reloadKey)::\(store.imageFilterConfig.cacheSignature)::\(store.preloadNextChapter)"
+        "\(store.readerPreloadMode.rawValue)::\(store.enableImageUpscaler)::\(store.enableUpscalerPreload)::\(store.upscalerConfig.reloadKey)::\(store.upscalerConfig.remotePC.preloadAheadCount)::\(store.imageFilterConfig.cacheSignature)::\(store.preloadNextChapter)"
     }
 
     public var body: some View {
@@ -3770,7 +3770,24 @@ private struct ReaderUpscalerSheet: View {
                     Toggle("启用 AI 画质增强", isOn: $enableUpscaler)
                     Toggle("增强后平滑淡入", isOn: $transitionAfterUpscaled)
                     if enableUpscaler && store.readerPreloadMode.isEnabled {
-                        Toggle("空闲预热下一页超分", isOn: $store.enableUpscalerPreload)
+                        Toggle(
+                            config.model == .remotePC ? "空闲预热超分（PC 接力）" : "空闲预热下一页超分",
+                            isOn: $store.enableUpscalerPreload
+                        )
+                        if store.enableUpscalerPreload && config.model == .remotePC {
+                            Stepper(
+                                value: $config.remotePC.preloadAheadCount,
+                                in: 1...8
+                            ) {
+                                HStack {
+                                    Text("预超分页数")
+                                    Spacer()
+                                    Text("向后 \(config.remotePC.preloadAheadCount) 页")
+                                        .font(.subheadline.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
                     }
                     Toggle("解除超分尺寸限制（慎用）", isOn: $config.bypassSizeLimit)
 

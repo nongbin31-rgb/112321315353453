@@ -79,6 +79,7 @@ public final class ReaderPreloadCoordinator: ObservableObject {
     private var l2Task: Task<Void, Never>?
     private var l2TargetPageID: String?
     private var l2TargetKey: String?
+    private var l2SkippedTargetKeys: Set<String> = []
 
     private var l3Task: Task<Void, Never>?
     private var l3TargetChapterID: String?
@@ -129,6 +130,7 @@ public final class ReaderPreloadCoordinator: ObservableObject {
                 cancelL3Task()
             }
             readyPageIDs.removeAll()
+            l2SkippedTargetKeys.removeAll()
         }
 
         if !pages.isEmpty {
@@ -146,10 +148,12 @@ public final class ReaderPreloadCoordinator: ObservableObject {
         preloadNextChapter: Bool
     ) {
         let modeChanged = (self.preloadMode != preloadMode)
-        let l2ConfigChanged = (self.enableUpscaler != enableUpscaler)
+        let upscaleRenderChanged = (self.enableUpscaler != enableUpscaler)
+            || (self.upscalerConfig.reloadKey != upscalerConfig.reloadKey)
+            || (self.filterConfig != filterConfig)
+        let l2ConfigChanged = upscaleRenderChanged
             || (self.enableUpscalerPreload != enableUpscalerPreload)
             || (self.upscalerConfig != upscalerConfig)
-            || (self.filterConfig != filterConfig)
         let l3Changed = (self.preloadNextChapterEnabled != preloadNextChapter)
 
         self.preloadMode = preloadMode
@@ -164,9 +168,15 @@ public final class ReaderPreloadCoordinator: ObservableObject {
             return
         }
 
-        if l2ConfigChanged {
+        if upscaleRenderChanged {
             cancelL2Task()
             readyPageIDs.removeAll()
+            l2SkippedTargetKeys.removeAll()
+        } else if l2ConfigChanged {
+            l2SkippedTargetKeys.removeAll()
+            if !enableUpscalerPreload {
+                cancelL2Task()
+            }
         }
 
         if l3Changed && !preloadNextChapter {
@@ -192,13 +202,22 @@ public final class ReaderPreloadCoordinator: ObservableObject {
 
         // 2. 检查正在进行的 L2 任务：
         //    - 若正好是用户刚翻到的当前页，暂不取消，让前台 Slot 无缝承接 PageUpscalerPipeline 的 in-flight 进度；
-        //    - 若正好是新的下一页，保留继续跑；
-        //    - 若用户跨页跳走，立即取消释放 Waifu2x / Anime4K 串行队列
+        //    - 若当前页已经就绪（如已命中缓存）且正在算的页仍在新的后向预载窗口内，保留继续跑；
+        //    - 若用户翻到尚未就绪的新页或跨页跳走，立即取消释放算力让当前页优先
         if let activeL2PageID = l2TargetPageID {
             let currentID = pages.indices.contains(index) ? pages[index].id : nil
-            let nextID = pages.indices.contains(index + 1) ? pages[index + 1].id : nil
-            if activeL2PageID != currentID && activeL2PageID != nextID {
-                cancelL2Task()
+            if activeL2PageID != currentID {
+                let windowEnd = min(pages.count - 1, index + effectiveL2AheadCount)
+                var inNewAheadWindow = false
+                if index + 1 <= windowEnd {
+                    for i in (index + 1)...windowEnd where pages[i].id == activeL2PageID {
+                        inNewAheadWindow = true
+                        break
+                    }
+                }
+                if !(isCurrentPageReady && inNewAheadWindow) {
+                    cancelL2Task()
+                }
             }
         }
 
@@ -373,6 +392,13 @@ public final class ReaderPreloadCoordinator: ObservableObject {
         return true
     }
 
+    private var effectiveL2AheadCount: Int {
+        if enableUpscaler && enableUpscalerPreload && upscalerConfig.model == .remotePC {
+            return min(max(upscalerConfig.remotePC.preloadAheadCount, 1), 8)
+        }
+        return 1
+    }
+
     private var isSystemHealthyForUpscalerPreload: Bool {
         guard UpscalerRuntimeGuard.shared.isGPUExecutionPermitted else {
             return false
@@ -387,12 +413,29 @@ public final class ReaderPreloadCoordinator: ObservableObject {
         if let cooldownUntil = memoryWarningCooldownUntil, Date() < cooldownUntil {
             return false
         }
-        // 可用进程内存低于 320MB 时暂停后台 L2 预超分，将内存余量完全让给当前前台展示页
+
+        let processInfo = ProcessInfo.processInfo
+
+        // PC 显卡模式：推理算力与发热均在电脑端，放宽手机低电量与轻度温控限制，仅守内存红线与电脑可达状态
+        if upscalerConfig.model == .remotePC {
+            guard RemotePCUpscalerService.isReadyForBackgroundPreload() else {
+                return false
+            }
+            if let avail = UpscalerRuntimeGuard.shared.availableProcessMemoryBytes(),
+               avail < 220 * 1024 * 1024 {
+                return false
+            }
+            if processInfo.thermalState == .critical {
+                return false
+            }
+            return true
+        }
+
+        // 本地端侧引擎：可用进程内存低于 320MB 时暂停后台 L2 预超分，将内存余量完全让给当前前台展示页
         if let avail = UpscalerRuntimeGuard.shared.availableProcessMemoryBytes(),
            avail < 320 * 1024 * 1024 {
             return false
         }
-        let processInfo = ProcessInfo.processInfo
         if processInfo.isLowPowerModeEnabled {
             return false
         }
@@ -421,30 +464,43 @@ public final class ReaderPreloadCoordinator: ObservableObject {
         // 严守“当前页绝对优先”：当前页尚未渲染完成前绝不启动 L2 占算力
         guard isCurrentPageReady else { return }
 
-        let nextIndex = currentPageIndex + 1
-        guard pages.indices.contains(nextIndex) else {
+        let upscalerSnapshot = upscalerConfig
+        let filterSnapshot = filterConfig
+        let aheadCount = shouldPreheatUpscaler ? effectiveL2AheadCount : 1
+        let windowStart = currentPageIndex + 1
+        let windowEnd = min(pages.count - 1, currentPageIndex + aheadCount)
+        guard windowStart <= windowEnd else {
             cancelL2Task()
             return
         }
 
-        let nextPage = pages[nextIndex]
-        let upscalerSnapshot = upscalerConfig
-        let filterSnapshot = filterConfig
-
-        // 若目标成品已完整命中缓存，直接跳过
-        if isL2AlreadyCached(
-            page: nextPage,
-            upscale: shouldPreheatUpscaler,
-            upscalerConfig: upscalerSnapshot,
-            filterConfig: filterSnapshot
-        ) {
-            if l2TargetPageID != nextPage.id {
-                cancelL2Task()
+        // 按顺读方向顺序扫描窗口，找到第一张尚未命中缓存且未跳过的页面进行接力预热
+        var selectedPage: MangaPage?
+        var selectedTargetKey: String?
+        for idx in windowStart...windowEnd {
+            let candidate = pages[idx]
+            let key = "\(candidate.id)::\(shouldPreheatUpscaler)::\(upscalerSnapshot.cacheKey)::\(filterSnapshot.cacheSignature)"
+            if l2SkippedTargetKeys.contains(key) {
+                continue
             }
+            if isL2AlreadyCached(
+                page: candidate,
+                upscale: shouldPreheatUpscaler,
+                upscalerConfig: upscalerSnapshot,
+                filterConfig: filterSnapshot
+            ) {
+                continue
+            }
+            selectedPage = candidate
+            selectedTargetKey = key
+            break
+        }
+
+        guard let nextPage = selectedPage, let targetKey = selectedTargetKey else {
+            cancelL2Task()
             return
         }
 
-        let targetKey = "\(nextPage.id)::\(shouldPreheatUpscaler)::\(upscalerSnapshot.cacheKey)::\(filterSnapshot.cacheSignature)"
         if l2TargetKey == targetKey, l2Task != nil {
             return
         }
@@ -454,11 +510,15 @@ public final class ReaderPreloadCoordinator: ObservableObject {
         l2TargetKey = targetKey
 
         l2Task = Task(priority: .background) { [weak self] in
+            var shouldContinueRelay = false
             defer {
-                if self?.l2TargetKey == targetKey {
-                    self?.l2Task = nil
-                    self?.l2TargetPageID = nil
-                    self?.l2TargetKey = nil
+                if let self, self.l2TargetKey == targetKey {
+                    self.l2Task = nil
+                    self.l2TargetPageID = nil
+                    self.l2TargetKey = nil
+                    if shouldContinueRelay {
+                        self.scheduleL2IfEligible()
+                    }
                 }
             }
 
@@ -472,6 +532,10 @@ public final class ReaderPreloadCoordinator: ObservableObject {
                     urlString: nextPage.imageURL,
                     headers: nextPage.headers
                 ) else {
+                    if !Task.isCancelled {
+                        self?.l2SkippedTargetKeys.insert(targetKey)
+                        shouldContinueRelay = (aheadCount > 1)
+                    }
                     return
                 }
                 originalImage = loaded
@@ -503,6 +567,8 @@ public final class ReaderPreloadCoordinator: ObservableObject {
                     for: originalImage,
                     config: upscalerSnapshot
                 ) else {
+                    self?.l2SkippedTargetKeys.insert(targetKey)
+                    shouldContinueRelay = (aheadCount > 1)
                     return
                 }
 
@@ -514,6 +580,17 @@ public final class ReaderPreloadCoordinator: ObservableObject {
                     priority: 10
                 )
                 guard !Task.isCancelled else { return }
+
+                if processed.appliedModel == nil {
+                    // 若是电脑离线进入冷却，停止整条接力链；否则记入跳过集并继续接力下一页
+                    if upscalerSnapshot.model == .remotePC && !RemotePCUpscalerService.isReadyForBackgroundPreload() {
+                        shouldContinueRelay = false
+                    } else {
+                        self?.l2SkippedTargetKeys.insert(targetKey)
+                        shouldContinueRelay = (aheadCount > 1)
+                    }
+                    return
+                }
 
                 if filterSnapshot.hasActiveFilters {
                     let filterKey = ImageFilterPipeline.cacheKey(
@@ -529,6 +606,9 @@ public final class ReaderPreloadCoordinator: ObservableObject {
                         )
                     }
                 }
+
+                // 当前页已可靠落盘后，若配置了多页预载则自动接力窗口内下一张未缓存页
+                shouldContinueRelay = (aheadCount > 1)
             } else if filterSnapshot.hasActiveFilters {
                 let filterKey = ImageFilterPipeline.cacheKey(
                     pageURL: nextPage.imageURL,
@@ -552,10 +632,8 @@ public final class ReaderPreloadCoordinator: ObservableObject {
         upscalerConfig: ImageUpscalerConfig,
         filterConfig: ImageFilterConfig
     ) -> Bool {
-        guard OnlineImageLoader.shared.cachedMemoryImage(for: page.imageURL) != nil else {
-            return false
-        }
         if upscale {
+            // 超分结果命中 L1 内存或 L2 磁盘缓存即可直接复用，无需因原图离开内存缓存而重复请求电脑推理
             guard PageUpscalerPipeline.shared.hasCachedResult(pageKey: page.imageURL, config: upscalerConfig) else {
                 return false
             }
@@ -569,6 +647,9 @@ public final class ReaderPreloadCoordinator: ObservableObject {
             }
             return true
         } else if filterConfig.hasActiveFilters {
+            guard OnlineImageLoader.shared.cachedMemoryImage(for: page.imageURL) != nil else {
+                return false
+            }
             let key = ImageFilterPipeline.cacheKey(
                 pageURL: page.imageURL,
                 upscalerConfig: nil,
@@ -576,7 +657,7 @@ public final class ReaderPreloadCoordinator: ObservableObject {
             )
             return ImageFilterPipeline.shared.cachedImage(cacheKey: key, config: filterConfig) != nil
         }
-        return true
+        return OnlineImageLoader.shared.cachedMemoryImage(for: page.imageURL) != nil
     }
 
     // MARK: - L3：章末下一话元数据与首页预载

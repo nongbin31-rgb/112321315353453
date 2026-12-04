@@ -656,6 +656,8 @@ public struct RemotePCInferenceConfig: Codable, Equatable, Hashable, Sendable {
     public var maxOutputLongEdge: Int
     /// 电脑不可达时的降级策略
     public var offlineFallback: RemotePCOfflineFallbackMode
+    /// PC 显卡后台顺序接力预超分页数（默认 4 页，范围 1...8）
+    public var preloadAheadCount: Int
 
     private enum CodingKeys: String, CodingKey {
         case modelID
@@ -666,6 +668,7 @@ public struct RemotePCInferenceConfig: Codable, Equatable, Hashable, Sendable {
         case outputQuality
         case maxOutputLongEdge
         case offlineFallback
+        case preloadAheadCount
     }
 
     public init(
@@ -676,7 +679,8 @@ public struct RemotePCInferenceConfig: Codable, Equatable, Hashable, Sendable {
         outputFormat: RemotePCOutputFormat = .webp,
         outputQuality: Int = 90,
         maxOutputLongEdge: Int = 4096,
-        offlineFallback: RemotePCOfflineFallbackMode = .fallbackLocalEngine
+        offlineFallback: RemotePCOfflineFallbackMode = .fallbackLocalEngine,
+        preloadAheadCount: Int = 4
     ) {
         self.modelID = modelID
         self.bwModelID = bwModelID
@@ -686,6 +690,7 @@ public struct RemotePCInferenceConfig: Codable, Equatable, Hashable, Sendable {
         self.outputQuality = min(max(outputQuality, 65), 100)
         self.maxOutputLongEdge = max(1600, maxOutputLongEdge)
         self.offlineFallback = offlineFallback
+        self.preloadAheadCount = min(max(preloadAheadCount, 1), 8)
     }
 
     public init(from decoder: Decoder) throws {
@@ -698,6 +703,7 @@ public struct RemotePCInferenceConfig: Codable, Equatable, Hashable, Sendable {
         self.outputQuality = min(max(try c.decodeIfPresent(Int.self, forKey: .outputQuality) ?? 90, 65), 100)
         self.maxOutputLongEdge = max(1600, try c.decodeIfPresent(Int.self, forKey: .maxOutputLongEdge) ?? 4096)
         self.offlineFallback = try c.decodeIfPresent(RemotePCOfflineFallbackMode.self, forKey: .offlineFallback) ?? .fallbackLocalEngine
+        self.preloadAheadCount = min(max(try c.decodeIfPresent(Int.self, forKey: .preloadAheadCount) ?? 4, 1), 8)
     }
 
     public var cacheSignature: String {
