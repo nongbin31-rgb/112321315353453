@@ -1233,6 +1233,13 @@ class UpscalerHTTPHandler(BaseHTTPRequestHandler):
                 self.send_header(k, v)
             self.end_headers()
             self.wfile.write(encoded)
+            role = "PRELOAD" if priority > 0 else "CURRENT"
+            model_disp = urllib.parse.unquote(extra_headers.get("X-Applied-Model", ""))
+            print(
+                f"[GPU] [{role}] upload {extra_headers.get('X-Original-Size', '?')} -> "
+                f"{extra_headers.get('X-Output-Size', '?')} | {model_disp} | {extra_headers.get('X-Inference-Ms', '?')}ms",
+                flush=True,
+            )
         except BrokenPipeError:
             pass
         except FileNotFoundError as exc:
@@ -1292,6 +1299,13 @@ class UpscalerHTTPHandler(BaseHTTPRequestHandler):
                 self.send_header(k, v)
             self.end_headers()
             self.wfile.write(encoded)
+            role = "PRELOAD" if priority > 0 else "CURRENT"
+            model_disp = urllib.parse.unquote(extra_headers.get("X-Applied-Model", ""))
+            print(
+                f"[GPU] [{role}] disk-read {extra_headers.get('X-Original-Size', '?')} -> "
+                f"{extra_headers.get('X-Output-Size', '?')} | {model_disp} | {extra_headers.get('X-Inference-Ms', '?')}ms",
+                flush=True,
+            )
         except BrokenPipeError:
             pass
         except FileNotFoundError as exc:

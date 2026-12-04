@@ -1104,7 +1104,7 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
             diskQueue.async {
                 let hasEnoughMemoryForEncode: Bool
                 if let avail = UpscalerRuntimeGuard.shared.availableProcessMemoryBytes() {
-                    hasEnoughMemoryForEncode = avail >= 140 * 1024 * 1024
+                    hasEnoughMemoryForEncode = avail >= 80 * 1024 * 1024
                 } else {
                     hasEnoughMemoryForEncode = true
                 }

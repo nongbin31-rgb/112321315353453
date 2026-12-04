@@ -3053,6 +3053,7 @@ public struct ReaderView: View {
                 chapters: chapters,
                 currentChapterIndex: currentChapterArrayIndex,
                 sourceID: manga.sourceID,
+                initialPageIndex: resolvedIndex,
                 adapterProvider: { [weak appStore] sourceID in
                     appStore?.adapter(for: sourceID)
                 }

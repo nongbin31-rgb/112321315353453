@@ -8,7 +8,8 @@ private final class MemoryWarningObserverToken {
 
     init(
         onWarning: @escaping @Sendable () -> Void,
-        onBackground: @escaping @Sendable () -> Void
+        onBackground: @escaping @Sendable () -> Void,
+        onBecomeActive: @escaping @Sendable () -> Void
     ) {
         let nc = NotificationCenter.default
         let t1 = nc.addObserver(
@@ -32,7 +33,14 @@ private final class MemoryWarningObserverToken {
         ) { _ in
             onBackground()
         }
-        self.tokens = [t1, t2, t3]
+        let t4 = nc.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            onBecomeActive()
+        }
+        self.tokens = [t1, t2, t3, t4]
     }
 
     deinit {
@@ -77,6 +85,7 @@ public final class ReaderPreloadCoordinator: ObservableObject {
     private var l1PendingQueue: [MangaPage] = []
 
     private var l2Task: Task<Void, Never>?
+    private var l2CalmWaitTask: Task<Void, Never>?
     private var l2TargetPageID: String?
     private var l2TargetKey: String?
     private var l2SkippedTargetKeys: Set<String> = []
@@ -101,6 +110,11 @@ public final class ReaderPreloadCoordinator: ObservableObject {
                 Task { @MainActor [weak self] in
                     self?.cancelL2Task()
                 }
+            },
+            onBecomeActive: { [weak self] in
+                Task { @MainActor [weak self] in
+                    self?.scheduleAfterDebounce(immediate: false)
+                }
             }
         )
     }
@@ -114,6 +128,7 @@ public final class ReaderPreloadCoordinator: ObservableObject {
         chapters: [MangaChapter],
         currentChapterIndex: Int?,
         sourceID: String,
+        initialPageIndex: Int? = nil,
         adapterProvider: @escaping (String) -> (any MangaSourceProtocol)?
     ) {
         let chapterChanged = (self.chapterID != chapterID)
@@ -123,6 +138,9 @@ public final class ReaderPreloadCoordinator: ObservableObject {
         self.currentChapterIndex = currentChapterIndex
         self.sourceID = sourceID
         self.adapterProvider = adapterProvider
+        if let initialPageIndex, pages.indices.contains(initialPageIndex) {
+            self.currentPageIndex = initialPageIndex
+        }
 
         if chapterChanged {
             cancelL1AndL2Tasks()
@@ -227,9 +245,9 @@ public final class ReaderPreloadCoordinator: ObservableObject {
     /// 通知某页的前台加载（含当前配置下的超分与滤镜）已彻底就绪
     public func markPageReady(pageID: String, index: Int) {
         readyPageIDs.insert(pageID)
-        guard preloadMode.isEnabled, index == currentPageIndex else { return }
+        guard preloadMode.isEnabled, (index == currentPageIndex || isCurrentPageReady) else { return }
 
-        // 当前页就绪后，放开 L1 并发槽位（1 -> 2）并立即尝试启动 L2 下一页预热
+        // 当前页就绪后，放开 L1 并发槽位（1 -> 2）并立即尝试启动 L2 预热/接力
         pumpL1Queue()
         scheduleL2IfEligible()
     }
@@ -380,16 +398,16 @@ public final class ReaderPreloadCoordinator: ObservableObject {
         if readyPageIDs.contains(page.id) {
             return true
         }
-        guard OnlineImageLoader.shared.cachedMemoryImage(for: page.imageURL) != nil else {
-            return false
-        }
         if enableUpscaler {
-            return PageUpscalerPipeline.shared.hasCachedResult(
+            if PageUpscalerPipeline.shared.hasCachedResult(
                 pageKey: page.imageURL,
                 config: upscalerConfig
-            )
+            ) {
+                return true
+            }
+            return false
         }
-        return true
+        return OnlineImageLoader.shared.cachedMemoryImage(for: page.imageURL) != nil
     }
 
     private var effectiveL2AheadCount: Int {
@@ -403,10 +421,6 @@ public final class ReaderPreloadCoordinator: ObservableObject {
         guard UpscalerRuntimeGuard.shared.isGPUExecutionPermitted else {
             return false
         }
-        // 条漫高速滚动期间暂停启动新的后台 L2 预超分，把 GPU / ANE 与内存总线完全让给 120Hz 滚动帧与视口页
-        if ReaderScrollActivityGate.shared.isActivelyScrolling {
-            return false
-        }
         if UpscalerRuntimeGuard.shared.isInMemoryWarningCooldown {
             return false
         }
@@ -416,13 +430,13 @@ public final class ReaderPreloadCoordinator: ObservableObject {
 
         let processInfo = ProcessInfo.processInfo
 
-        // PC 显卡模式：推理算力与发热均在电脑端，放宽手机低电量与轻度温控限制，仅守内存红线与电脑可达状态
+        // PC 显卡模式：推理算力与发热均在电脑端，不因条漫微滑或手机低电量直接斩断接力链，仅守内存红线与电脑可达状态
         if upscalerConfig.model == .remotePC {
             guard RemotePCUpscalerService.isReadyForBackgroundPreload() else {
                 return false
             }
             if let avail = UpscalerRuntimeGuard.shared.availableProcessMemoryBytes(),
-               avail < 220 * 1024 * 1024 {
+               avail < 180 * 1024 * 1024 {
                 return false
             }
             if processInfo.thermalState == .critical {
@@ -447,6 +461,17 @@ public final class ReaderPreloadCoordinator: ObservableObject {
         }
     }
 
+    /// 当本地端侧引擎在滚动期间暂缓 L2 时，挂起等待滚动停稳后自动重新拉起预超分（修复 120ms 防抖与 145ms 滚动冷却竞态导致停稳后永不重启的问题）
+    private func scheduleL2RetryAfterScrollCalm() {
+        guard l2CalmWaitTask == nil else { return }
+        l2CalmWaitTask = Task { [weak self] in
+            await ReaderScrollActivityGate.shared.waitUntilCalm(maxWaitNanoseconds: 2_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.l2CalmWaitTask = nil
+            self?.scheduleL2IfEligible()
+        }
+    }
+
     private func scheduleL2IfEligible() {
         guard preloadMode.isEnabled else {
             cancelL2Task()
@@ -463,6 +488,14 @@ public final class ReaderPreloadCoordinator: ObservableObject {
 
         // 严守“当前页绝对优先”：当前页尚未渲染完成前绝不启动 L2 占算力
         guard isCurrentPageReady else { return }
+
+        // 本地端侧引擎在高速滚动期间暂缓新开 L2，但注册停稳自动唤醒，避免一停下来就永久静默
+        if shouldPreheatUpscaler && upscalerConfig.model != .remotePC && ReaderScrollActivityGate.shared.isActivelyScrolling {
+            scheduleL2RetryAfterScrollCalm()
+            return
+        }
+        l2CalmWaitTask?.cancel()
+        l2CalmWaitTask = nil
 
         let upscalerSnapshot = upscalerConfig
         let filterSnapshot = filterConfig
@@ -523,6 +556,12 @@ public final class ReaderPreloadCoordinator: ObservableObject {
             }
 
             guard !Task.isCancelled else { return }
+
+            // PC 显卡模式遇到高速甩屏时轻等最多 220ms 避让快速掠过的页面，随后立即发往电脑显卡不中断接力
+            if shouldPreheatUpscaler && upscalerSnapshot.model == .remotePC && ReaderScrollActivityGate.shared.isActivelyScrolling {
+                await ReaderScrollActivityGate.shared.waitUntilCalm(maxWaitNanoseconds: 220_000_000)
+                guard !Task.isCancelled else { return }
+            }
 
             let originalImage: UIImage
             if let mem = OnlineImageLoader.shared.cachedMemoryImage(for: nextPage.imageURL) {
@@ -605,6 +644,14 @@ public final class ReaderPreloadCoordinator: ObservableObject {
                             config: filterSnapshot
                         )
                     }
+                }
+
+                // 若因极低内存跳过落盘导致缓存未命中，将该页记入跳过集避免接力死循环重复请求电脑
+                if !PageUpscalerPipeline.shared.hasCachedResult(
+                    pageKey: nextPage.imageURL,
+                    config: upscalerSnapshot
+                ) {
+                    self?.l2SkippedTargetKeys.insert(targetKey)
                 }
 
                 // 当前页已可靠落盘后，若配置了多页预载则自动接力窗口内下一张未缓存页
@@ -738,6 +785,8 @@ public final class ReaderPreloadCoordinator: ObservableObject {
     }
 
     private func cancelL2Task() {
+        l2CalmWaitTask?.cancel()
+        l2CalmWaitTask = nil
         l2Task?.cancel()
         l2Task = nil
         l2TargetPageID = nil

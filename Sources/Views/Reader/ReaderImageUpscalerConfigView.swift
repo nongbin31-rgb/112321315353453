@@ -679,13 +679,34 @@ public struct ReaderImageUpscalerConfigView: View {
                     }
                 }
 
-                Text(
-                    store.enableUpscalerPreload
-                        ? "电脑空闲时顺序接力提前超分并写入手机磁盘缓存，不耗手机算力；翻页时当前页自动插队优先。"
-                        : "当前已关闭“空闲预热超分”总开关，请在阅读设置或系统设置中开启后生效。"
-                )
-                .font(.caption2)
-                .foregroundColor(store.enableUpscalerPreload ? .white.opacity(0.62) : .orange.opacity(0.9))
+                if store.readerPreloadMode.isEnabled && store.enableUpscalerPreload {
+                    Text("电脑空闲时顺序接力提前超分并写入手机磁盘缓存，不耗手机算力；翻页时当前页自动插队优先。")
+                        .font(.caption2)
+                        .foregroundColor(.white.opacity(0.62))
+                } else {
+                    HStack(spacing: 8) {
+                        Text(
+                            !store.readerPreloadMode.isEnabled
+                                ? "当前“页面预载入策略”已关闭，后台预超分不会触发"
+                                : "当前已关闭“空闲预热超分”开关，后台预超分不会触发"
+                        )
+                        .font(.caption2)
+                        .foregroundColor(.orange)
+                        Spacer()
+                        Button("立即开启") {
+                            if !store.readerPreloadMode.isEnabled {
+                                store.readerPreloadMode = .standard
+                            }
+                            store.enableUpscalerPreload = true
+                        }
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.orange, in: Capsule())
+                        .buttonStyle(.plain)
+                    }
+                }
             }
             .padding(10)
             .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
