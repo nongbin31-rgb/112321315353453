@@ -86,7 +86,7 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
     private let session: URLSession = {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 4.0
-        cfg.timeoutIntervalForResource = 45.0
+        cfg.timeoutIntervalForResource = 90.0
         cfg.httpMaximumConnectionsPerHost = 6
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         return URLSession(configuration: cfg)
@@ -170,7 +170,7 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
                     method: "POST",
                     headers: ["Content-Type": "application/json; charset=utf-8"],
                     body: davPayload,
-                    timeout: 45.0
+                    timeout: 90.0
                 )
                 if davResp.statusCode == 200 {
                     responsePair = (davData, davResp, usedPub)
@@ -321,7 +321,7 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
             method: "POST",
             headers: headers,
             body: uploadBytes,
-            timeout: 45.0
+            timeout: 90.0
         )
         if !(200...299).contains(resp.statusCode) {
             try Self.throwForUnexpectedHTTP(statusCode: resp.statusCode, data: data)

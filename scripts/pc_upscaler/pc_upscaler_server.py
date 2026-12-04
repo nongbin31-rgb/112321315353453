@@ -44,6 +44,7 @@ if sys.platform == "win32":
         pass
 
 warnings.filterwarnings("ignore", message=".*Failed to load image Python extension.*")
+warnings.filterwarnings("ignore", message=".*torch.meshgrid: in an upcoming release.*")
 
 import numpy as np
 import torch
@@ -95,11 +96,11 @@ def default_config() -> Dict[str, Any]:
         "token": "",
         "modelDirs": [d for d in dirs if d and Path(d).exists()] or dirs,
         "comicRoot": "",
-        "maxLoadedModels": 3,
+        "maxLoadedModels": 2,
         "preferFP16": True,
-        "cnnTileSize": 640,
+        "cnnTileSize": 384,
         "transformerTileSize": 384,
-        "tileOverlap": 32,
+        "tileOverlap": 24,
         "defaultMaxLongEdge": 4096,
         "defaultMaxPixels": 32000000,
     }
@@ -409,6 +410,8 @@ class ModelRegistry:
             return "HAT"
         if "swin" in lower_name:
             return "SwinIR"
+        if "omni" in lower_name:
+            return "OmniSR"
         if "plksr" in lower_name:
             return "RealPLKSR"
         if "cugan" in lower_name:
@@ -429,6 +432,7 @@ class LoadedModelBundle:
         arch_name: str,
         in_ch: int,
         is_fp16: bool,
+        use_autocast: bool,
         window_size: int,
     ):
         self.entry = entry
@@ -437,20 +441,22 @@ class LoadedModelBundle:
         self.arch_name = arch_name
         self.in_ch = in_ch
         self.is_fp16 = is_fp16
+        self.use_autocast = use_autocast
         self.window_size = window_size
 
 
 class VRAMModelPool:
     """LRU cache holding up to N hot super-resolution models directly in RTX 3060 VRAM."""
 
-    def __init__(self, max_models: int = 3, prefer_fp16: bool = True):
+    def __init__(self, max_models: int = 2, prefer_fp16: bool = True):
         self._lock = threading.Lock()
         self.max_models = max(1, int(max_models))
         self.prefer_fp16 = bool(prefer_fp16)
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         if self.device.type == "cuda":
             torch.backends.cuda.matmul.allow_tf32 = True
-            torch.backends.cudnn.benchmark = True
+            # Disable exhaustive cuDNN benchmarking so variable comic aspect tiles never stall 5-15s re-tuning
+            torch.backends.cudnn.benchmark = False
         self._cache: "OrderedDict[str, LoadedModelBundle]" = OrderedDict()
         self._fp32_forced_ids: set[str] = set()
 
@@ -505,12 +511,31 @@ class VRAMModelPool:
         for p in model.parameters():
             p.requires_grad_(False)
 
-        use_fp16 = (
+        want_fp16 = (
             self.device.type == "cuda"
             and self.prefer_fp16
             and entry.id not in self._fp32_forced_ids
             and bool(getattr(desc, "supports_half", True))
         )
+        is_transformer = any(k in arch_name.lower() for k in ("dat", "hat", "swin"))
+        # Transformers (DAT2/HAT/SwinIR) frequently mix float32 buffers inside attention layers;
+        # torch.amp.autocast('cuda', float16) retains Tensor Core speed without dtype mismatches.
+        use_autocast = bool(want_fp16 and is_transformer)
+        use_fp16 = bool(want_fp16 and not use_autocast)
+
+        # If free VRAM is tight on shared desktop GPU, evict idle models before loading a new one
+        if self.device.type == "cuda":
+            try:
+                free_b, _ = torch.cuda.mem_get_info(0)
+                if free_b < 2_400 * 1024 * 1024:
+                    with self._lock:
+                        while len(self._cache) > 0:
+                            _, evicted = self._cache.popitem(last=False)
+                            del evicted
+                    torch.cuda.empty_cache()
+            except Exception:
+                pass
+
         model = model.to(self.device)
         if use_fp16:
             try:
@@ -529,6 +554,7 @@ class VRAMModelPool:
             arch_name=arch_name,
             in_ch=in_ch,
             is_fp16=use_fp16,
+            use_autocast=use_autocast,
             window_size=window_size,
         )
 
@@ -542,7 +568,7 @@ class VRAMModelPool:
             torch.cuda.empty_cache()
 
         elapsed = (time.time() - t0) * 1000.0
-        prec = "FP16" if use_fp16 else "FP32"
+        prec = "AMP-FP16" if use_autocast else ("FP16" if use_fp16 else "FP32")
         print(f"[VRAM] Loaded {entry.name} ({arch_name}, {scale}x, {prec}) in {elapsed:.0f}ms")
         return bundle
 
@@ -584,27 +610,60 @@ class UpscaleEngine:
                 return out, bundle.scale
             raise
 
+    def _choose_safe_tile_and_whole(self, bundle: LoadedModelBundle) -> Tuple[int, int]:
+        arch_lower = bundle.arch_name.lower()
+        is_transformer = any(k in arch_lower for k in ("dat", "hat", "swin"))
+        is_lightweight_cnn = any(k in arch_lower for k in ("span", "compact", "cugan"))
+        free_mb = 8000
+        if self.pool.device.type == "cuda":
+            try:
+                free_b, _ = torch.cuda.mem_get_info(0)
+                free_mb = int(free_b // (1024 * 1024))
+            except Exception:
+                pass
+
+        if is_transformer:
+            base_tile = int(self.cfg.get("transformerTileSize", 384))
+            safe_cap = 384 if (free_mb >= 4500 and bundle.scale <= 2) else 256
+            return min(base_tile, safe_cap), 0
+
+        if bundle.scale >= 4:
+            # 4x RRDB / ESRGAN peaks >2GB at 512px and triggers slow Windows WDDM Shared GPU Memory paging.
+            # At 256px (FP16 ~527MB peak) it finishes a 1000x1500 page in ~3.5s cleanly in dedicated VRAM.
+            base_tile = int(self.cfg.get("cnnTileSize", 384))
+            safe_cap = 320 if (free_mb >= 7500 and (bundle.is_fp16 or bundle.use_autocast)) else 256
+            return min(base_tile, safe_cap), 0
+
+        if is_lightweight_cnn:
+            safe_cap = 640 if free_mb >= 5000 else 384
+            return max(384, min(int(self.cfg.get("cnnTileSize", 384)), safe_cap)), (1_800_000 if free_mb >= 5000 else 0)
+
+        # Standard 2x / 3x deep CNN (e.g. ESRGAN / RealPLKSR)
+        base_tile = int(self.cfg.get("cnnTileSize", 384))
+        if free_mb < 3500:
+            return min(base_tile, 256), 0
+        return min(base_tile, 384), (1_000_000 if (bundle.is_fp16 and free_mb >= 6500) else 0)
+
     def _run_with_bundle(self, rgb: np.ndarray, bundle: LoadedModelBundle) -> np.ndarray:
         h, w = rgb.shape[:2]
-        is_transformer = any(k in bundle.arch_name.lower() for k in ("dat", "hat", "swin"))
-        base_tile = int(self.cfg.get("transformerTileSize" if is_transformer else "cnnTileSize", 512))
-        overlap = int(self.cfg.get("tileOverlap", 32))
-        max_whole_pixels = 1_600_000 if is_transformer else 3_200_000
+        base_tile, max_whole_pixels = self._choose_safe_tile_and_whole(bundle)
+        overlap = int(self.cfg.get("tileOverlap", 24))
 
-        # Prepare [1, C, H, W] float tensor on target device
+        # Prepare writable contiguous [1, C, H, W] tensor on target device (silences PyTorch non-writable warning)
+        rgb_writable = np.array(rgb, copy=True, order="C")
         if bundle.in_ch == 1:
-            gray = np.dot(rgb[..., :3], [0.299, 0.587, 0.114]).astype(np.float32) / 255.0
+            gray = np.dot(rgb_writable[..., :3], [0.299, 0.587, 0.114]).astype(np.float32) / 255.0
             tensor = torch.from_numpy(gray).unsqueeze(0).unsqueeze(0)
         else:
-            tensor = torch.from_numpy(np.ascontiguousarray(rgb)).permute(2, 0, 1).unsqueeze(0).float().div_(255.0)
+            tensor = torch.from_numpy(rgb_writable).permute(2, 0, 1).unsqueeze(0).float().div_(255.0)
 
         tensor = tensor.to(self.pool.device)
         if bundle.is_fp16:
             tensor = tensor.half()
 
         with torch.inference_mode():
-            # Whole-frame fast path when resolution fits comfortably inside 12GB VRAM
-            if (h * w) <= max_whole_pixels and max(h, w) <= base_tile * 2:
+            # Whole-frame fast path when resolution fits comfortably inside dedicated VRAM
+            if max_whole_pixels > 0 and (h * w) <= max_whole_pixels and max(h, w) <= base_tile * 2:
                 try:
                     out_t = self._forward_padded(bundle, tensor)
                     return self._tensor_to_rgb(out_t)
@@ -633,7 +692,11 @@ class UpscaleEngine:
             x = torch.nn.functional.pad(tensor, (0, pad_w, 0, pad_h), mode="reflect")
         else:
             x = tensor
-        out = bundle.model(x)
+        if bundle.use_autocast and self.pool.device.type == "cuda":
+            with torch.amp.autocast("cuda", dtype=torch.float16):
+                out = bundle.model(x)
+        else:
+            out = bundle.model(x)
         if torch.isnan(out).any():
             raise RuntimeError("NaN detected in FP16 model output")
         return out[:, :, : h * bundle.scale, : w * bundle.scale].clamp_(0.0, 1.0)
@@ -864,7 +927,7 @@ class InferenceWorkerCoordinator:
         params: Dict[str, Any],
         priority: int,
         client_sock: Optional[socket.socket],
-        timeout_sec: float = 45.0,
+        timeout_sec: float = 90.0,
     ) -> Tuple[bytes, str, Dict[str, str]]:
         with self._lock:
             self._seq += 1
@@ -1173,8 +1236,10 @@ class UpscalerHTTPHandler(BaseHTTPRequestHandler):
         except BrokenPipeError:
             pass
         except FileNotFoundError as exc:
+            print(f"[404] {exc}")
             self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
         except Exception as exc:
+            print(f"[500] /v1/upscale failed: {exc}")
             self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
 
     def _handle_upscale_dav(self) -> None:
@@ -1230,8 +1295,10 @@ class UpscalerHTTPHandler(BaseHTTPRequestHandler):
         except BrokenPipeError:
             pass
         except FileNotFoundError as exc:
+            print(f"[404] {exc}")
             self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
         except Exception as exc:
+            print(f"[500] /v1/upscale failed: {exc}")
             self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
 
     def _handle_dashboard(self) -> None:
