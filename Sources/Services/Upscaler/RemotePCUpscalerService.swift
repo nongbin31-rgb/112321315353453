@@ -534,8 +534,8 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
     }
 
     private static func isConnectivityError(_ error: Error) -> Bool {
-        if error is RemotePCUpscalerError {
-            if case .offline = error { return true }
+        if let pcErr = error as? RemotePCUpscalerError {
+            if case .offline = pcErr { return true }
             return false
         }
         let nsErr = error as NSError
