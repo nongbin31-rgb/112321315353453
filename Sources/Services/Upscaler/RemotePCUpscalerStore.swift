@@ -148,6 +148,7 @@ public enum RemotePCUpscalerRegistrySnapshot {
     private static var _usingPublic = false
     private static var _davRootConfigured = true
     private static var _offlineCooldownUntil: Date? = nil
+    private static var _consecutiveOfflineFailures: Int = 0
 
     static func update(
         endpoint: RemotePCEndpointConfig,
@@ -235,14 +236,28 @@ public enum RemotePCUpscalerRegistrySnapshot {
         return false
     }
 
-    public static func markOfflineCooldown(seconds: TimeInterval = 12.0) {
+    public static func markOfflineCooldown(seconds: TimeInterval = 10.0) {
         lock.lock()
         _offlineCooldownUntil = Date().addingTimeInterval(seconds)
         lock.unlock()
     }
 
+    /// 连续达到失败阈值才进入冷却期，避免偶发单帧波动误锁后续页
+    @discardableResult
+    public static func recordOfflineFailure(threshold: Int = 2, cooldownSeconds: TimeInterval = 10.0) -> Bool {
+        lock.lock()
+        _consecutiveOfflineFailures += 1
+        let triggered = _consecutiveOfflineFailures >= max(1, threshold)
+        if triggered {
+            _offlineCooldownUntil = Date().addingTimeInterval(cooldownSeconds)
+        }
+        lock.unlock()
+        return triggered
+    }
+
     public static func clearOfflineCooldown() {
         lock.lock()
+        _consecutiveOfflineFailures = 0
         _offlineCooldownUntil = nil
         lock.unlock()
     }

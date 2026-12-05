@@ -85,7 +85,7 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
 
     private let session: URLSession = {
         let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 4.0
+        cfg.timeoutIntervalForRequest = 15.0
         cfg.timeoutIntervalForResource = 90.0
         cfg.httpMaximumConnectionsPerHost = 6
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -108,7 +108,7 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
         config: ImageUpscalerConfig,
         priority: Int = 0,
         progress: (@Sendable (String) -> Void)? = nil
-    ) async throws -> (image: UIImage, appliedModel: ImageUpscalerModel, notice: String?) {
+    ) async throws -> (image: UIImage, appliedModel: ImageUpscalerModel, notice: String?, rawEncodedData: Data?) {
         try Task.checkCancellation()
 
         let origSize = Self.pixelDimensions(of: image)
@@ -121,9 +121,18 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
             : ImageUpscalerConfig.maxOutputPixelCountThreshold
 
         // 仅校验证明手机能安全解码目标图（不扣本地核心模型百 MB 显存，也不因退后台阻止收图）
-        let predictedOutW = min(origSize.width * scale, maxLongEdge)
-        let predictedOutH = min(origSize.height * scale, maxLongEdge)
-        let safeScale = max(1, min(scale, max(1, max(predictedOutW / max(1, origSize.width), predictedOutH / max(1, origSize.height)))))
+        let isVerticalStrip = origSize.width > 0 && origSize.height >= origSize.width * 2
+        let safeScale: Int
+        if isVerticalStrip {
+            let maxWidth = max(1600, min(maxLongEdge, 3200))
+            let byWidth = maxWidth / max(1, origSize.width)
+            let byHardHeight = ImageUpscalerConfig.hardMaxOutputDimension / max(1, origSize.height)
+            safeScale = max(1, min(scale, min(byWidth, byHardHeight)))
+        } else {
+            let predictedOutW = min(origSize.width * scale, maxLongEdge)
+            let predictedOutH = min(origSize.height * scale, maxLongEdge)
+            safeScale = max(1, min(scale, max(1, max(predictedOutW / max(1, origSize.width), predictedOutH / max(1, origSize.height)))))
+        }
         _ = try UpscalerRuntimeGuard.shared.validateMemoryAndDimensions(
             width: origSize.width,
             height: origSize.height,
@@ -160,7 +169,7 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
             throw RemotePCUpscalerError.offline("电脑处于离线冷却期")
         }
 
-        progress?(priority == 0 ? "连接电脑显卡..." : "预载排队...")
+        progress?(priority == 0 ? "电脑显卡推理中..." : "预载排队...")
 
         do {
             let responsePair: (data: Data, http: HTTPURLResponse, usedPublic: Bool)
@@ -229,13 +238,13 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
             }
 
             let notice = Self.formatCompletionNotice(http: responsePair.http, usedPublic: responsePair.usedPublic)
-            return (finalImage, .remotePC, notice)
+            return (finalImage, .remotePC, notice, responsePair.data)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            // 若属于网络离线/超时类错误，记录短暂冷却；仅前台页按用户偏好降级，后台预载绝不偷跑端侧模型
+            // 若属于网络离线/超时类错误，连续失败达到阈值再进入冷却；仅前台页按用户偏好降级，后台预载绝不偷跑端侧模型
             if Self.isConnectivityError(error) {
-                RemotePCUpscalerRegistrySnapshot.markOfflineCooldown(seconds: 12.0)
+                RemotePCUpscalerRegistrySnapshot.recordOfflineFailure(threshold: 2, cooldownSeconds: 10.0)
                 if !isBackgroundPreload && config.remotePC.offlineFallback == .fallbackLocalEngine {
                     return try await runLocalFallback(
                         image: image,
@@ -286,12 +295,18 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
         maxPixels: Int
     ) async throws -> (Data, HTTPURLResponse, Bool) {
         let uploadBytes: Data = try await Task.detached(priority: .userInitiated) {
-            // 优先直接读取未重编码的落盘原始文件字节（WebP/JPG 原样传给 3060）
+            // 1. 优先直接读取未重编码的落盘原始文件字节（WebP/JPG 原样传给电脑显卡）
             if !pageKey.isEmpty,
                let diskURL = OnlineImageLoader.shared.cachedDiskFileURL(for: pageKey),
                let raw = try? Data(contentsOf: diskURL),
                !raw.isEmpty {
                 return raw
+            }
+            // 2. 本地 CBZ/ZIP 漫画直接从压缩包提取原图字节流，免去解码再重压 JPEG 损失
+            if pageKey.hasPrefix("localmanga://"),
+               let rawLocal = LocalMangaLibraryManager.shared.extractRawImageData(for: pageKey),
+               !rawLocal.isEmpty {
+                return rawLocal
             }
             return autoreleasepool {
                 if let jpeg = image.jpegData(compressionQuality: 0.94) {
@@ -317,6 +332,7 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
             "X-Max-Long-Edge": String(maxLongEdge),
             "X-Max-Pixels": String(maxPixels),
             "X-Target-Scale-Mode": config.remotePC.outputScaleMode.rawValue,
+            "X-Strip-Protect": "1",
         ]
         if let encodedModel = config.remotePC.modelID.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
            !config.remotePC.modelID.isEmpty {
@@ -375,6 +391,7 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
             "maxPixels": maxPixels,
             "priority": priority,
             "scaleMode": config.remotePC.outputScaleMode.rawValue,
+            "stripProtect": true,
         ]
         if let zipEntry {
             dict["zipEntry"] = zipEntry
@@ -487,10 +504,15 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
         bypassSizeLimit: Bool,
         reason: String,
         progress: (@Sendable (String) -> Void)?
-    ) async throws -> (image: UIImage, appliedModel: ImageUpscalerModel, notice: String?) {
+    ) async throws -> (image: UIImage, appliedModel: ImageUpscalerModel, notice: String?, rawEncodedData: Data?) {
         guard UpscalerRuntimeGuard.shared.isGPUExecutionPermitted else {
             throw CancellationError()
         }
+
+        let fallbackProgress: (@Sendable (String) -> Void)? = progress.map { cb in
+            { pct in cb("端侧替补 \(pct)") }
+        }
+        progress?("端侧替补中...")
 
         // 若本地已下载极速 SPAN 模型，优先使用，画质最好
         let preferredLocalIDs = ["span_illustration_v3_denoise", "span_modern_anime_2x", "span_illustration_v3_detail"]
@@ -500,9 +522,9 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
                     image: image,
                     modelID: localID,
                     bypassSizeLimit: bypassSizeLimit,
-                    progress: progress
+                    progress: fallbackProgress
                 )
-                return (fallbackImg, .flagshipCoreML, reason)
+                return (fallbackImg, .flagshipCoreML, reason, nil)
             }
         }
 
@@ -511,9 +533,9 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
             image: image,
             config: Anime4kConfig(preset: .AAFast),
             bypassSizeLimit: bypassSizeLimit,
-            progress: progress
+            progress: fallbackProgress
         )
-        return (fallbackImg, .anime4k, reason)
+        return (fallbackImg, .anime4k, reason, nil)
     }
 
     // MARK: - 辅助工具

@@ -763,9 +763,12 @@ struct ComicPageSlotContentView: View {
                         HStack(spacing: 8) {
                             ProgressView().tint(.white)
                             Text(
-                                slot.upscaleProgress.isEmpty
-                                    ? "正在执行 \(config.model.displayName) \(config.outputScaleFactor)x 超分..."
-                                    : "正在执行 \(config.model.displayName) \(config.outputScaleFactor)x 超分 \(slot.upscaleProgress)"
+                                ImageUpscalerModel.formatProgressBadgeText(
+                                    modelDisplayName: config.model.displayName,
+                                    scaleFactor: config.outputScaleFactor,
+                                    progress: slot.upscaleProgress,
+                                    compact: false
+                                )
                             )
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(.white)

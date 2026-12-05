@@ -483,9 +483,12 @@ private struct WebtoonUpscaleBadgeView: View {
             HStack(spacing: 6) {
                 ProgressView().scaleEffect(0.75).tint(.white)
                 Text(
-                    state.progress.isEmpty
-                        ? "\(modelName) 超分中"
-                        : "\(modelName) 超分中 \(state.progress)"
+                    ImageUpscalerModel.formatProgressBadgeText(
+                        modelDisplayName: modelName,
+                        scaleFactor: 2,
+                        progress: state.progress,
+                        compact: true
+                    )
                 )
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(.white)

@@ -1078,6 +1078,48 @@ public final class LocalMangaLibraryManager: ObservableObject {
 
     // MARK: - On-Demand Image Rendering (Thread-Safe, Nonisolated)
 
+    /// 提取本地 CBZ / ZIP 页面未解码的原始图片字节流（供 PC 显卡远程超分等零转码直传）
+    public nonisolated func extractRawImageData(for urlString: String) -> Data? {
+        guard urlString.hasPrefix("localmanga://") else { return nil }
+        let stripped = String(urlString.dropFirst("localmanga://".count))
+        let parts = stripped.split(separator: "/").map(String.init)
+        guard parts.count >= 2 else { return nil }
+
+        switch parts[0] {
+        case "volzip":
+            guard parts.count >= 5,
+                  let chIdx = Int(parts[3]),
+                  let pgIdx = Int(parts[4]),
+                  let record = recordSnapshot(for: parts[1]),
+                  let vol = record.resolvedVolumes.first(where: { $0.id == parts[2] }),
+                  vol.chapters.indices.contains(chIdx),
+                  vol.chapters[chIdx].zipEntries.indices.contains(pgIdx) else {
+                return nil
+            }
+            let entry = vol.chapters[chIdx].zipEntries[pgIdx]
+            let archiveURL = archivesDirectory.appendingPathComponent(vol.archiveFileName)
+            return try? LocalZipArchiveReader.extractData(at: archiveURL, entry: entry)
+
+        case "zip":
+            let mangaID = parts[1]
+            guard parts.count >= 4,
+                  let chIdx = Int(parts[2]),
+                  let pgIdx = Int(parts[3]),
+                  let record = recordSnapshot(for: mangaID),
+                  let firstVol = record.resolvedVolumes.first,
+                  firstVol.chapters.indices.contains(chIdx),
+                  firstVol.chapters[chIdx].zipEntries.indices.contains(pgIdx) else {
+                return nil
+            }
+            let entry = firstVol.chapters[chIdx].zipEntries[pgIdx]
+            let archiveURL = archivesDirectory.appendingPathComponent(firstVol.archiveFileName)
+            return try? LocalZipArchiveReader.extractData(at: archiveURL, entry: entry)
+
+        default:
+            return nil
+        }
+    }
+
     #if canImport(UIKit)
     public nonisolated func renderImage(for urlString: String) -> UIImage? {
         guard urlString.hasPrefix("localmanga://") else { return nil }
@@ -1096,19 +1138,8 @@ public final class LocalMangaLibraryManager: ObservableObject {
             }
             return renderFallbackCover(targetID: targetID)
 
-        case "volzip":
-            guard parts.count >= 5,
-                  let chIdx = Int(parts[3]),
-                  let pgIdx = Int(parts[4]),
-                  let record = recordSnapshot(for: parts[1]),
-                  let vol = record.resolvedVolumes.first(where: { $0.id == parts[2] }),
-                  vol.chapters.indices.contains(chIdx),
-                  vol.chapters[chIdx].zipEntries.indices.contains(pgIdx) else {
-                return nil
-            }
-            let entry = vol.chapters[chIdx].zipEntries[pgIdx]
-            let archiveURL = archivesDirectory.appendingPathComponent(vol.archiveFileName)
-            guard let data = try? LocalZipArchiveReader.extractData(at: archiveURL, entry: entry) else {
+        case "volzip", "zip":
+            guard let data = extractRawImageData(for: urlString) else {
                 return nil
             }
             return UIImage(data: data)
@@ -1122,24 +1153,6 @@ public final class LocalMangaLibraryManager: ObservableObject {
             }
             let archiveURL = archivesDirectory.appendingPathComponent(vol.archiveFileName)
             return LocalPDFArchiveReader.renderPage(at: archiveURL, pageIndex: pgIdx, targetLongEdge: 2200)
-
-        case "zip":
-            let mangaID = parts[1]
-            guard parts.count >= 4,
-                  let chIdx = Int(parts[2]),
-                  let pgIdx = Int(parts[3]),
-                  let record = recordSnapshot(for: mangaID),
-                  let firstVol = record.resolvedVolumes.first,
-                  firstVol.chapters.indices.contains(chIdx),
-                  firstVol.chapters[chIdx].zipEntries.indices.contains(pgIdx) else {
-                return nil
-            }
-            let entry = firstVol.chapters[chIdx].zipEntries[pgIdx]
-            let archiveURL = archivesDirectory.appendingPathComponent(firstVol.archiveFileName)
-            guard let data = try? LocalZipArchiveReader.extractData(at: archiveURL, entry: entry) else {
-                return nil
-            }
-            return UIImage(data: data)
 
         case "pdf":
             let mangaID = parts[1]

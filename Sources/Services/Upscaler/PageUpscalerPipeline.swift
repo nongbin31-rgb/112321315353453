@@ -696,6 +696,16 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
         let maxEdge = config.bypassSizeLimit
             ? min(ImageUpscalerConfig.hardMaxOutputDimension, max(config.remotePC.maxOutputLongEdge, 6144))
             : config.remotePC.maxOutputLongEdge
+
+        // 竖向长条漫（高 >= 宽 * 2）由服务端按宽边与 GPU 硬限高(16384)保护，不按 4096 高度误压倍率
+        let isVerticalStrip = origW > 0 && origH >= origW * 2
+        if isVerticalStrip {
+            let maxWidth = max(1600, min(maxEdge, 3200))
+            let byWidth = maxWidth / max(1, origW)
+            let byHardHeight = ImageUpscalerConfig.hardMaxOutputDimension / max(1, origH)
+            return max(1, min(rawScale, min(byWidth, byHardHeight)))
+        }
+
         let longEdge = max(1, max(origW, origH))
         let cappedRatio = max(1, min(rawScale, maxEdge / longEdge))
         return cappedRatio
@@ -913,6 +923,7 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
             let enhanced: UIImage
             var appliedModel: ImageUpscalerModel = config.model
             var customNotice: String? = nil
+            var rawEncodedDataForDisk: Data? = nil
 
             switch config.model {
             case .anime4k:
@@ -964,6 +975,7 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
                 enhanced = remoteOut.image
                 appliedModel = remoteOut.appliedModel
                 customNotice = remoteOut.notice
+                rawEncodedDataForDisk = remoteOut.rawEncodedData
             }
 
             // 在后台线程预解码并提前上传 IOSurface 共享显存，确保主线程显示超清大图时 0ms 无阻塞提交
@@ -978,10 +990,18 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
                     resultCache.setObject(preparedEnhanced, forKey: cacheKey, cost: cost)
                 }
                 if priority > 0 && config.model == .remotePC {
-                    // PC 显卡后台多页接力预载：直接可靠写入手机磁盘缓存后再继续下一页，避免被暂存队列挤丢
-                    await storeToDiskCacheReliable(image: preparedEnhanced, keyString: keyString)
+                    // PC 显卡后台多页接力预载：直接将服务端压缩好的原字节高效落盘（免二次重编码）后再继续下一页
+                    await storeToDiskCacheReliable(
+                        image: preparedEnhanced,
+                        keyString: keyString,
+                        rawEncodedData: rawEncodedDataForDisk
+                    )
                 } else {
-                    storeToDiskCacheAsync(image: preparedEnhanced, keyString: keyString)
+                    storeToDiskCacheAsync(
+                        image: preparedEnhanced,
+                        keyString: keyString,
+                        rawEncodedData: rawEncodedDataForDisk
+                    )
                 }
             }
 
@@ -1092,8 +1112,12 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
         }
     }
 
-    /// 供 PC 显卡后台多页接力预载使用的可靠落盘方法：在后台队列立刻压缩写盘并执行 LRU 裁剪，避免连续预载时被 2 张暂存窗口挤丢
-    private func storeToDiskCacheReliable(image: UIImage, keyString: String) async {
+    /// 供 PC 显卡后台多页接力预载使用的可靠落盘方法：优先零重编码直写 PC 回传的 WebP/JPEG 原字节，免二次画质损耗与 CPU 卡顿
+    private func storeToDiskCacheReliable(
+        image: UIImage,
+        keyString: String,
+        rawEncodedData: Data? = nil
+    ) async {
         let fileURL = diskFileURL(for: keyString)
         let dir = diskCacheDirectory
         let quality = Self.diskJpegQuality
@@ -1102,6 +1126,19 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
 
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             diskQueue.async {
+                if let rawData = rawEncodedData, !rawData.isEmpty {
+                    autoreleasepool {
+                        let fm = FileManager.default
+                        if !fm.fileExists(atPath: dir.path) {
+                            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                        }
+                        try? rawData.write(to: fileURL, options: .atomic)
+                        Self.trimDiskCacheIfNeeded(in: dir, maxBytes: maxBytes, maxCount: maxCount)
+                    }
+                    continuation.resume()
+                    return
+                }
+
                 let hasEnoughMemoryForEncode: Bool
                 if let avail = UpscalerRuntimeGuard.shared.availableProcessMemoryBytes() {
                     hasEnoughMemoryForEncode = avail >= 80 * 1024 * 1024
@@ -1126,7 +1163,41 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
         }
     }
 
-    private func storeToDiskCacheAsync(image: UIImage, keyString: String) {
+    private func storeToDiskCacheAsync(
+        image: UIImage,
+        keyString: String,
+        rawEncodedData: Data? = nil
+    ) {
+        let fileURL = diskFileURL(for: keyString)
+        let dir = diskCacheDirectory
+        let maxBytes = Self.maxDiskCacheBytes
+        let maxCount = Self.maxDiskCacheFileCount
+
+        // PC 远程回传自带高质量 WebP/JPEG 压缩字节：跳过耗时耗电的手机端 JPEG 重编码与 480ms 等待，直接极速写盘
+        if let rawData = rawEncodedData, !rawData.isEmpty {
+            diskStateLock.lock()
+            let expectedGen = diskWriteGeneration
+            diskStateLock.unlock()
+
+            diskQueue.async { [weak self] in
+                guard let self else { return }
+                self.diskStateLock.lock()
+                let genValid = (self.diskWriteGeneration == expectedGen)
+                self.diskStateLock.unlock()
+                guard genValid else { return }
+
+                autoreleasepool {
+                    let fm = FileManager.default
+                    if !fm.fileExists(atPath: dir.path) {
+                        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                    }
+                    try? rawData.write(to: fileURL, options: .atomic)
+                    Self.trimDiskCacheIfNeeded(in: dir, maxBytes: maxBytes, maxCount: maxCount)
+                }
+            }
+            return
+        }
+
         diskStateLock.lock()
         let expectedGen = diskWriteGeneration
         pendingDiskWrites[keyString] = image
@@ -1138,11 +1209,7 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
         }
         diskStateLock.unlock()
 
-        let fileURL = diskFileURL(for: keyString)
-        let dir = diskCacheDirectory
         let quality = Self.diskJpegQuality
-        let maxBytes = Self.maxDiskCacheBytes
-        let maxCount = Self.maxDiskCacheFileCount
 
         // 错峰延迟 480ms 再启动 JPEG 压缩写盘，彻底错开主线程上屏换图与惯性滑行峰值
         diskQueue.asyncAfter(deadline: .now() + 0.48) { [weak self] in

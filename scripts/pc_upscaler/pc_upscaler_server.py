@@ -12,6 +12,7 @@ KedaOnlineReader PC GPU Inference Sidecar Server (RTX 3060 / chaiNNer Ready)
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import heapq
 import html
@@ -68,10 +69,28 @@ except Exception:
     HAS_SPANDREL = False
 
 
-SERVER_VERSION = "1.0.0"
+SERVER_VERSION = "1.1.0"
 MODEL_EXTENSIONS = {".pth", ".pt", ".safetensors", ".ckpt"}
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}
 DEFAULT_CONFIG_PATH = Path(__file__).with_name("config.json")
+META_CACHE_PATH = Path(__file__).with_name("models_meta_cache.json")
+GPU_MAX_TEXTURE_EDGE = 16384
+CLIENT_DISCONNECT_ERRORS = (BrokenPipeError, ConnectionAbortedError, ConnectionResetError)
+
+
+class ClientDisconnectedError(ConnectionAbortedError):
+    """Raised mid-inference when the iOS client cancels/closes the socket."""
+
+
+def is_client_disconnect_exc(exc: BaseException) -> bool:
+    if isinstance(exc, CLIENT_DISCONNECT_ERRORS):
+        return True
+    if isinstance(exc, OSError):
+        winerr = getattr(exc, "winerror", None)
+        errno_val = getattr(exc, "errno", None)
+        if winerr in (10053, 10054, 10058) or errno_val in (32, 54, 104):
+            return True
+    return False
 
 
 def default_config() -> Dict[str, Any]:
@@ -96,11 +115,13 @@ def default_config() -> Dict[str, Any]:
         "token": "",
         "modelDirs": [d for d in dirs if d and Path(d).exists()] or dirs,
         "comicRoot": "",
+        "comicMappings": {},
         "maxLoadedModels": 2,
         "preferFP16": True,
         "cnnTileSize": 384,
         "transformerTileSize": 384,
         "tileOverlap": 24,
+        "tileBatchSize": 4,
         "defaultMaxLongEdge": 4096,
         "defaultMaxPixels": 32000000,
     }
@@ -172,31 +193,33 @@ def encode_rgb_to_bytes(
     fmt: str = "webp",
     quality: int = 90,
 ) -> Tuple[bytes, str]:
-    """Encodes HxWx3 uint8 RGB array to compressed WebP/JPEG/PNG bytes."""
+    """Encodes HxWx3 uint8 RGB array to compressed WebP/JPEG/PNG bytes with minimal CPU latency."""
     fmt_clean = (fmt or "webp").strip().lower()
     quality_clamped = max(40, min(100, int(quality)))
 
+    # Pillow C extensions avoid BGR copy and achieve fastest JPEG/WebP encoding on Windows
     if HAS_PIL:
         pil_img = Image.fromarray(rgb, mode="RGB")
         buf = io.BytesIO()
         if fmt_clean == "png":
-            pil_img.save(buf, format="PNG", compress_level=3)
+            pil_img.save(buf, format="PNG", compress_level=1)
             return buf.getvalue(), "image/png"
         if fmt_clean in ("jpg", "jpeg"):
-            pil_img.save(buf, format="JPEG", quality=quality_clamped, optimize=True)
+            pil_img.save(buf, format="JPEG", quality=quality_clamped, optimize=False)
             return buf.getvalue(), "image/jpeg"
         try:
-            pil_img.save(buf, format="WEBP", quality=quality_clamped, method=3)
+            # method=0 cuts Pillow WebP CPU encoding time by >2.2x vs method=3
+            pil_img.save(buf, format="WEBP", quality=quality_clamped, method=0)
             return buf.getvalue(), "image/webp"
         except Exception:
             buf = io.BytesIO()
-            pil_img.save(buf, format="JPEG", quality=quality_clamped, optimize=True)
+            pil_img.save(buf, format="JPEG", quality=quality_clamped, optimize=False)
             return buf.getvalue(), "image/jpeg"
 
     if HAS_CV2:
         bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
         if fmt_clean == "png":
-            ok, enc = cv2.imencode(".png", bgr, [int(cv2.IMWRITE_PNG_COMPRESSION), 3])
+            ok, enc = cv2.imencode(".png", bgr, [int(cv2.IMWRITE_PNG_COMPRESSION), 1])
             if ok:
                 return enc.tobytes(), "image/png"
         elif fmt_clean in ("jpg", "jpeg"):
@@ -210,44 +233,80 @@ def encode_rgb_to_bytes(
     raise RuntimeError("Failed to encode output image (no Pillow/OpenCV support).")
 
 
-def resize_rgb_exact(
-    rgb: np.ndarray,
-    target_w: int,
-    target_h: int,
-) -> np.ndarray:
-    """Resizes RGB array to exact (target_w, target_h) with high-quality Lanczos/Area filtering."""
-    h, w = rgb.shape[:2]
-    tw = max(1, int(target_w))
-    th = max(1, int(target_h))
-    if w == tw and h == th:
-        return rgb
-    if HAS_PIL:
-        resized = Image.fromarray(rgb, mode="RGB").resize((tw, th), Image.Resampling.LANCZOS)
-        return np.asarray(resized, dtype=np.uint8)
-    if HAS_CV2:
-        interp = cv2.INTER_AREA if (tw < w or th < h) else cv2.INTER_LANCZOS4
-        return cv2.resize(rgb, (tw, th), interpolation=interp)
-    return rgb
+def compute_target_output_size(
+    orig_w: int,
+    orig_h: int,
+    raw_out_w: int,
+    raw_out_h: int,
+    scale_mode: str = "native",
+    max_long_edge: int = 0,
+    max_pixels: int = 0,
+    strip_protect: bool = True,
+) -> Tuple[int, int, int, bool]:
+    """Computes final clamped (target_w, target_h, effective_scale, clamped) for GPU or CPU resize."""
+    mode = (scale_mode or "native").strip().lower()
+    if mode in ("2x_quality", "2x_fast"):
+        tw = max(1, int(orig_w) * 2)
+        th = max(1, int(orig_h) * 2)
+        eff_scale = 2
+    elif mode == "1x_restore":
+        tw = max(1, int(orig_w))
+        th = max(1, int(orig_h))
+        eff_scale = 1
+    else:
+        tw = max(1, int(raw_out_w))
+        th = max(1, int(raw_out_h))
+        eff_scale = max(1, int(round(float(tw) / max(1.0, float(orig_w)))))
+
+    scale = 1.0
+    is_vertical_strip = strip_protect and tw > 0 and th >= tw * 2
+
+    if is_vertical_strip:
+        effective_max_width = max(1600, min(max_long_edge if max_long_edge > 0 else 3200, 3200))
+        if tw > effective_max_width:
+            scale = min(scale, float(effective_max_width) / float(tw))
+        if th > GPU_MAX_TEXTURE_EDGE:
+            scale = min(scale, float(GPU_MAX_TEXTURE_EDGE) / float(th))
+    else:
+        if max_long_edge > 0 and max(th, tw) > max_long_edge:
+            scale = min(scale, float(max_long_edge) / float(max(th, tw)))
+
+    if max_pixels > 0 and (th * tw) > max_pixels:
+        scale = min(scale, (float(max_pixels) / float(th * tw)) ** 0.5)
+
+    clamped = scale < 0.999
+    if clamped:
+        tw = max(1, int(tw * scale))
+        th = max(1, int(th * scale))
+    return tw, th, eff_scale, clamped
 
 
 def resize_rgb_if_needed(
     rgb: np.ndarray,
     max_long_edge: int,
     max_pixels: int,
+    strip_protect: bool = True,
 ) -> Tuple[np.ndarray, bool]:
-    """Safely clamps huge upscaled images so iPhone never hits Jetsam OOM."""
-    h, w = rgb.shape[:2]
-    scale = 1.0
-    if max_long_edge > 0 and max(h, w) > max_long_edge:
-        scale = min(scale, float(max_long_edge) / float(max(h, w)))
-    if max_pixels > 0 and (h * w) > max_pixels:
-        scale = min(scale, (float(max_pixels) / float(h * w)) ** 0.5)
+    """Safely clamps huge upscaled images so iPhone never hits Jetsam OOM.
 
-    if scale >= 0.999:
+    For tall vertical webtoon strips (h >= 2 * w) with strip_protect=True,
+    clamp horizontal width by max_width and vertical height by GPU_MAX_TEXTURE_EDGE (16384)
+    plus total max_pixels, instead of crushing a 1440x16000 strip down to 369x4096.
+    """
+    h, w = rgb.shape[:2]
+    new_w, new_h, _, clamped = compute_target_output_size(
+        orig_w=w,
+        orig_h=h,
+        raw_out_w=w,
+        raw_out_h=h,
+        scale_mode="native",
+        max_long_edge=max_long_edge,
+        max_pixels=max_pixels,
+        strip_protect=strip_protect,
+    )
+    if not clamped or (new_w == w and new_h == h):
         return rgb, False
 
-    new_w = max(1, int(round(w * scale)))
-    new_h = max(1, int(round(h * scale)))
     if HAS_PIL:
         resized = Image.fromarray(rgb, mode="RGB").resize((new_w, new_h), Image.Resampling.LANCZOS)
         return np.asarray(resized, dtype=np.uint8), True
@@ -306,12 +365,52 @@ class ModelDescriptorEntry:
 class ModelRegistry:
     """Recursively scans configured model folders (e.g., chaiNNer models directory)."""
 
-    def __init__(self, model_dirs: List[str]):
+    def __init__(self, model_dirs: List[str], meta_cache_path: Path = META_CACHE_PATH):
         self._lock = threading.Lock()
         self._model_dirs = [d for d in model_dirs if d and str(d).strip()]
+        self._meta_cache_path = meta_cache_path
+        self._meta_cache: Dict[str, Dict[str, Any]] = self._load_meta_cache()
         self._entries: Dict[str, ModelDescriptorEntry] = {}
         self._ordered_ids: List[str] = []
         self.scan()
+
+    def _load_meta_cache(self) -> Dict[str, Dict[str, Any]]:
+        if not self._meta_cache_path.exists():
+            return {}
+        try:
+            data = json.loads(self._meta_cache_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+        return {}
+
+    def _save_meta_cache_locked(self) -> None:
+        try:
+            self._meta_cache_path.parent.mkdir(parents=True, exist_ok=True)
+            self._meta_cache_path.write_text(
+                json.dumps(self._meta_cache, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    def record_runtime_meta(self, entry: ModelDescriptorEntry, scale: int, arch_name: str) -> None:
+        try:
+            st = entry.full_path.stat()
+            sig = f"{st.st_size}:{st.st_mtime_ns}"
+        except OSError:
+            sig = ""
+        with self._lock:
+            entry.scale = scale
+            entry.architecture = arch_name
+            entry.runtime_verified = True
+            self._meta_cache[entry.id] = {
+                "sig": sig,
+                "scale": int(scale),
+                "architecture": str(arch_name),
+            }
+            self._save_meta_cache_locked()
 
     def update_dirs(self, model_dirs: List[str]) -> int:
         with self._lock:
@@ -334,7 +433,9 @@ class ModelRegistry:
                     continue
                 # Skip tiny Python .pth path files (e.g. distutils-precedence.pth) or corrupt placeholders
                 try:
-                    file_size = file_path.stat().st_size
+                    st = file_path.stat()
+                    file_size = st.st_size
+                    file_mtime_ns = st.st_mtime_ns
                 except OSError:
                     continue
                 if file_size < 50 * 1024:
@@ -355,8 +456,20 @@ class ModelRegistry:
                 scale = self._infer_scale(lower)
                 arch = self._infer_arch(lower)
                 is_bw = any(k in lower for k in ("manga", "mangajanai", "_bw", "bw_", "grayscale", "halftone", "screentone"))
-                size_mb = round(file_path.stat().st_size / (1024.0 * 1024.0), 2)
+                size_mb = round(file_size / (1024.0 * 1024.0), 2)
                 model_id = f"{stem}_{digest}"
+
+                cached_meta = self._meta_cache.get(model_id)
+                sig = f"{file_size}:{file_mtime_ns}"
+                runtime_verified = False
+                if isinstance(cached_meta, dict) and cached_meta.get("sig") == sig:
+                    cached_scale = int(cached_meta.get("scale", 0) or 0)
+                    cached_arch = str(cached_meta.get("architecture", "") or "")
+                    if 1 <= cached_scale <= 8:
+                        scale = cached_scale
+                        runtime_verified = True
+                    if cached_arch:
+                        arch = cached_arch
 
                 entry = ModelDescriptorEntry(
                     model_id=model_id,
@@ -368,6 +481,7 @@ class ModelRegistry:
                     inferred_arch=arch,
                     is_bw_hint=is_bw,
                 )
+                entry.runtime_verified = runtime_verified
                 entries[model_id] = entry
                 ordered.append(model_id)
 
@@ -453,6 +567,7 @@ class LoadedModelBundle:
         in_ch: int,
         is_fp16: bool,
         use_autocast: bool,
+        use_channels_last: bool,
         window_size: int,
     ):
         self.entry = entry
@@ -462,16 +577,23 @@ class LoadedModelBundle:
         self.in_ch = in_ch
         self.is_fp16 = is_fp16
         self.use_autocast = use_autocast
+        self.use_channels_last = use_channels_last
         self.window_size = window_size
 
 
 class VRAMModelPool:
     """LRU cache holding up to N hot super-resolution models directly in RTX 3060 VRAM."""
 
-    def __init__(self, max_models: int = 2, prefer_fp16: bool = True):
+    def __init__(
+        self,
+        max_models: int = 2,
+        prefer_fp16: bool = True,
+        registry: Optional[ModelRegistry] = None,
+    ):
         self._lock = threading.Lock()
         self.max_models = max(1, int(max_models))
         self.prefer_fp16 = bool(prefer_fp16)
+        self.registry = registry
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         if self.device.type == "cuda":
             torch.backends.cuda.matmul.allow_tf32 = True
@@ -479,6 +601,7 @@ class VRAMModelPool:
             torch.backends.cudnn.benchmark = False
         self._cache: "OrderedDict[str, LoadedModelBundle]" = OrderedDict()
         self._fp32_forced_ids: set[str] = set()
+        self._contiguous_forced_ids: set[str] = set()
 
     def loaded_ids(self) -> set[str]:
         with self._lock:
@@ -505,6 +628,17 @@ class VRAMModelPool:
             raise RuntimeError(f"Model {model_id} missing when switching to FP32.")
         return self.get_or_load(entry)
 
+    def force_contiguous(self, model_id: str) -> LoadedModelBundle:
+        with self._lock:
+            self._contiguous_forced_ids.add(model_id)
+            bundle = self._cache.pop(model_id, None)
+        entry = bundle.entry if bundle else None
+        if self.device.type == "cuda":
+            torch.cuda.empty_cache()
+        if entry is None:
+            raise RuntimeError(f"Model {model_id} missing when disabling channels_last.")
+        return self.get_or_load(entry)
+
     def get_or_load(self, entry: ModelDescriptorEntry) -> LoadedModelBundle:
         if not HAS_SPANDREL:
             raise RuntimeError("spandrel library is not available in this Python environment.")
@@ -523,9 +657,12 @@ class VRAMModelPool:
         arch_name = desc.architecture.name if hasattr(desc, "architecture") else entry.architecture
         scale = int(desc.scale)
         in_ch = int(desc.input_channels)
-        entry.scale = scale
-        entry.architecture = arch_name
-        entry.runtime_verified = True
+        if self.registry is not None:
+            self.registry.record_runtime_meta(entry, scale=scale, arch_name=arch_name)
+        else:
+            entry.scale = scale
+            entry.architecture = arch_name
+            entry.runtime_verified = True
 
         model = desc.model.eval()
         for p in model.parameters():
@@ -566,6 +703,19 @@ class VRAMModelPool:
         else:
             model = model.float()
 
+        use_channels_last = False
+        if (
+            self.device.type == "cuda"
+            and (not is_transformer)
+            and (entry.id not in self._contiguous_forced_ids)
+            and in_ch in (1, 3, 4)
+        ):
+            try:
+                model = model.to(memory_format=torch.channels_last)
+                use_channels_last = True
+            except Exception:
+                use_channels_last = False
+
         window_size = self._detect_window_mod(arch_name, model)
         bundle = LoadedModelBundle(
             entry=entry,
@@ -575,6 +725,7 @@ class VRAMModelPool:
             in_ch=in_ch,
             is_fp16=use_fp16,
             use_autocast=use_autocast,
+            use_channels_last=use_channels_last,
             window_size=window_size,
         )
 
@@ -589,7 +740,8 @@ class VRAMModelPool:
 
         elapsed = (time.time() - t0) * 1000.0
         prec = "AMP-FP16" if use_autocast else ("FP16" if use_fp16 else "FP32")
-        print(f"[VRAM] Loaded {entry.name} ({arch_name}, {scale}x, {prec}) in {elapsed:.0f}ms")
+        cl_tag = "+NHWC" if use_channels_last else ""
+        print(f"[VRAM] Loaded {entry.name} ({arch_name}, {scale}x, {prec}{cl_tag}) in {elapsed:.0f}ms")
         return bundle
 
     @staticmethod
@@ -610,30 +762,65 @@ class VRAMModelPool:
 
 
 class UpscaleEngine:
-    """Runs feathered tiled or whole-image inference on CUDA/CPU with OOM backoff."""
+    """Runs feathered batched tiled or whole-image GPU inference with GPU-side resize/postprocess & OOM backoff."""
 
     def __init__(self, pool: VRAMModelPool, cfg: Dict[str, Any]):
         self.pool = pool
         self.cfg = cfg
+        self._mask_lock = threading.Lock()
+        self._mask_cache: "OrderedDict[Tuple[Any, ...], torch.Tensor]" = OrderedDict()
 
-    def infer(self, rgb: np.ndarray, entry: ModelDescriptorEntry) -> Tuple[np.ndarray, int]:
+    def infer(
+        self,
+        rgb: np.ndarray,
+        entry: ModelDescriptorEntry,
+        cancel_check: Optional[Any] = None,
+        ink_enhance: bool = False,
+        scale_mode: str = "native",
+        orig_size: Optional[Tuple[int, int]] = None,
+        max_long_edge: int = 0,
+        max_pixels: int = 0,
+        strip_protect: bool = True,
+    ) -> Tuple[np.ndarray, int, bool]:
+        if cancel_check is not None and cancel_check():
+            raise ClientDisconnectedError("Client disconnected before model load")
         bundle = self.pool.get_or_load(entry)
-        try:
-            out = self._run_with_bundle(rgb, bundle)
-            return out, bundle.scale
-        except RuntimeError as exc:
-            msg = str(exc).lower()
-            if bundle.is_fp16 and ("half" in msg or "nan" in msg or "not implemented" in msg or "dtype" in msg):
-                print(f"[Warn] Retrying {entry.name} in FP32 due to FP16 runtime error: {exc}")
-                bundle = self.pool.force_fp32(entry.id)
-                out = self._run_with_bundle(rgb, bundle)
-                return out, bundle.scale
-            raise
+        orig_h, orig_w = rgb.shape[:2]
+        eff_orig_size = orig_size if orig_size is not None else (orig_w, orig_h)
 
-    def _choose_safe_tile_and_whole(self, bundle: LoadedModelBundle) -> Tuple[int, int]:
+        for _attempt in range(3):
+            try:
+                return self._run_with_bundle(
+                    rgb=rgb,
+                    bundle=bundle,
+                    cancel_check=cancel_check,
+                    ink_enhance=ink_enhance,
+                    scale_mode=scale_mode,
+                    orig_size=eff_orig_size,
+                    max_long_edge=max_long_edge,
+                    max_pixels=max_pixels,
+                    strip_protect=strip_protect,
+                )
+            except (ClientDisconnectedError, torch.cuda.OutOfMemoryError):
+                raise
+            except RuntimeError as exc:
+                msg = str(exc).lower()
+                if bundle.is_fp16 and ("half" in msg or "nan" in msg or "not implemented" in msg or "dtype" in msg):
+                    print(f"[Warn] Retrying {entry.name} in FP32 due to FP16 runtime error: {exc}")
+                    bundle = self.pool.force_fp32(entry.id)
+                    continue
+                if bundle.use_channels_last and _attempt < 2:
+                    print(f"[Warn] Disabling channels_last for {entry.name} due to runtime error: {exc}")
+                    bundle = self.pool.force_contiguous(entry.id)
+                    continue
+                raise
+        raise RuntimeError(f"Inference failed after fallback attempts for {entry.name}")
+
+    def _choose_safe_tile_whole_and_batch(self, bundle: LoadedModelBundle) -> Tuple[int, int, int]:
         arch_lower = bundle.arch_name.lower()
         is_transformer = any(k in arch_lower for k in ("dat", "hat", "swin"))
         is_lightweight_cnn = any(k in arch_lower for k in ("span", "compact", "cugan"))
+        cfg_batch = max(1, min(8, int(self.cfg.get("tileBatchSize", 4))))
         free_mb = 8000
         if self.pool.device.type == "cuda":
             try:
@@ -645,32 +832,49 @@ class UpscaleEngine:
         if is_transformer:
             base_tile = int(self.cfg.get("transformerTileSize", 384))
             safe_cap = 384 if (free_mb >= 4500 and bundle.scale <= 2) else 256
-            return min(base_tile, safe_cap), 0
+            return min(base_tile, safe_cap), 0, 1
 
         if bundle.scale >= 4:
             # 4x RRDB / ESRGAN peaks >2GB at 512px and triggers slow Windows WDDM Shared GPU Memory paging.
-            # At 256px (FP16 ~527MB peak) it finishes a 1000x1500 page in ~3.5s cleanly in dedicated VRAM.
+            # At 256px (FP16 ~527MB peak) with batch=2 it stays well inside dedicated VRAM while lifting utilization.
             base_tile = int(self.cfg.get("cnnTileSize", 384))
             safe_cap = 320 if (free_mb >= 7500 and (bundle.is_fp16 or bundle.use_autocast)) else 256
-            return min(base_tile, safe_cap), 0
+            batch = min(cfg_batch, 2) if (free_mb >= 5500 and (bundle.is_fp16 or bundle.use_autocast)) else 1
+            return min(base_tile, safe_cap), 0, batch
 
         if is_lightweight_cnn:
             safe_cap = 640 if free_mb >= 5000 else 384
-            return max(384, min(int(self.cfg.get("cnnTileSize", 384)), safe_cap)), (1_800_000 if free_mb >= 5000 else 0)
+            batch = min(cfg_batch, 4) if free_mb >= 4000 else 1
+            return max(384, min(int(self.cfg.get("cnnTileSize", 384)), safe_cap)), (1_800_000 if free_mb >= 5000 else 0), batch
 
         # Standard 2x / 3x deep CNN (e.g. ESRGAN / RealPLKSR)
         base_tile = int(self.cfg.get("cnnTileSize", 384))
         if free_mb < 3500:
-            return min(base_tile, 256), 0
-        return min(base_tile, 384), (1_000_000 if (bundle.is_fp16 and free_mb >= 6500) else 0)
+            return min(base_tile, 256), 0, 1
+        batch = min(cfg_batch, 4) if free_mb >= 4800 else min(cfg_batch, 2)
+        return min(base_tile, 384), (1_000_000 if (bundle.is_fp16 and free_mb >= 6500) else 0), batch
 
-    def _run_with_bundle(self, rgb: np.ndarray, bundle: LoadedModelBundle) -> np.ndarray:
-        h, w = rgb.shape[:2]
-        base_tile, max_whole_pixels = self._choose_safe_tile_and_whole(bundle)
+    def _run_with_bundle(
+        self,
+        rgb: np.ndarray,
+        bundle: LoadedModelBundle,
+        cancel_check: Optional[Any] = None,
+        ink_enhance: bool = False,
+        scale_mode: str = "native",
+        orig_size: Optional[Tuple[int, int]] = None,
+        max_long_edge: int = 0,
+        max_pixels: int = 0,
+        strip_protect: bool = True,
+    ) -> Tuple[np.ndarray, int, bool]:
+        if cancel_check is not None and cancel_check():
+            raise ClientDisconnectedError("Client disconnected before inference")
+        orig_h, orig_w = rgb.shape[:2]
+        eff_orig_w, eff_orig_h = orig_size if orig_size is not None else (orig_w, orig_h)
+        base_tile, max_whole_pixels, base_batch = self._choose_safe_tile_whole_and_batch(bundle)
         overlap = int(self.cfg.get("tileOverlap", 24))
 
-        # Prepare writable contiguous [1, C, H, W] tensor on target device (silences PyTorch non-writable warning)
-        rgb_writable = np.array(rgb, copy=True, order="C")
+        # Avoid redundant copy if numpy array is already writable & C-contiguous
+        rgb_writable = rgb if (rgb.flags.writeable and rgb.flags.c_contiguous) else np.array(rgb, copy=True, order="C")
         if bundle.in_ch == 1:
             gray = np.dot(rgb_writable[..., :3], [0.299, 0.587, 0.114]).astype(np.float32) / 255.0
             tensor = torch.from_numpy(gray).unsqueeze(0).unsqueeze(0)
@@ -678,26 +882,67 @@ class UpscaleEngine:
             tensor = torch.from_numpy(rgb_writable).permute(2, 0, 1).unsqueeze(0).float().div_(255.0)
 
         tensor = tensor.to(self.pool.device)
-        if bundle.is_fp16:
-            tensor = tensor.half()
 
         with torch.inference_mode():
+            # GPU-side pre-downscale for 2x_fast when using a 4x model (~75% compute savings, zero CPU Lanczos cost)
+            if scale_mode == "2x_fast" and bundle.scale > 2 and min(eff_orig_w, eff_orig_h) >= 320:
+                pre_ratio = 2.0 / float(bundle.scale)
+                pre_w = max(64, int(round(eff_orig_w * pre_ratio)))
+                pre_h = max(64, int(round(eff_orig_h * pre_ratio)))
+                if pre_w != tensor.shape[3] or pre_h != tensor.shape[2]:
+                    tensor = self._gpu_resize(tensor, pre_w, pre_h).clamp_(0.0, 1.0)
+
+            if bundle.is_fp16:
+                tensor = tensor.half()
+
+            _, _, h, w = tensor.shape
+
             # Whole-frame fast path when resolution fits comfortably inside dedicated VRAM
             if max_whole_pixels > 0 and (h * w) <= max_whole_pixels and max(h, w) <= base_tile * 2:
                 try:
                     out_t = self._forward_padded(bundle, tensor)
-                    return self._tensor_to_rgb(out_t)
+                    return self._postprocess_tensor_to_rgb(
+                        out_t=out_t,
+                        orig_w=eff_orig_w,
+                        orig_h=eff_orig_h,
+                        ink_enhance=ink_enhance,
+                        scale_mode=scale_mode,
+                        max_long_edge=max_long_edge,
+                        max_pixels=max_pixels,
+                        strip_protect=strip_protect,
+                    )
                 except torch.cuda.OutOfMemoryError:
                     torch.cuda.empty_cache()
 
             tile = max(128, min(base_tile, max(h, w)))
+            cur_batch = max(1, base_batch)
             while True:
                 try:
-                    out_t = self._forward_feathered_tiles(bundle, tensor, tile=tile, overlap=overlap)
-                    return self._tensor_to_rgb(out_t)
+                    out_t = self._forward_feathered_tiles(
+                        bundle,
+                        tensor,
+                        tile=tile,
+                        overlap=overlap,
+                        batch_size=cur_batch,
+                        cancel_check=cancel_check,
+                    )
+                    return self._postprocess_tensor_to_rgb(
+                        out_t=out_t,
+                        orig_w=eff_orig_w,
+                        orig_h=eff_orig_h,
+                        ink_enhance=ink_enhance,
+                        scale_mode=scale_mode,
+                        max_long_edge=max_long_edge,
+                        max_pixels=max_pixels,
+                        strip_protect=strip_protect,
+                    )
                 except torch.cuda.OutOfMemoryError:
                     if self.pool.device.type == "cuda":
                         torch.cuda.empty_cache()
+                    if cur_batch > 1:
+                        cur_batch = max(1, cur_batch // 2)
+                        print(f"[Warn] CUDA OOM, backing off tile batch size to {cur_batch}")
+                        continue
                     if tile <= 128:
                         raise
                     tile = max(128, tile // 2)
@@ -712,11 +957,17 @@ class UpscaleEngine:
             x = torch.nn.functional.pad(tensor, (0, pad_w, 0, pad_h), mode="reflect")
         else:
             x = tensor
+        if bundle.use_channels_last:
+            x = x.contiguous(memory_format=torch.channels_last)
+        elif not x.is_contiguous():
+            x = x.contiguous()
         if bundle.use_autocast and self.pool.device.type == "cuda":
             with torch.amp.autocast("cuda", dtype=torch.float16):
                 out = bundle.model(x)
         else:
             out = bundle.model(x)
+        if bundle.use_channels_last:
+            out = out.contiguous()
         if torch.isnan(out).any():
             raise RuntimeError("NaN detected in FP16 model output")
         return out[:, :, : h * bundle.scale, : w * bundle.scale].clamp_(0.0, 1.0)
@@ -727,6 +978,8 @@ class UpscaleEngine:
         tensor: torch.Tensor,
         tile: int,
         overlap: int,
+        batch_size: int = 1,
+        cancel_check: Optional[Any] = None,
     ) -> torch.Tensor:
         b, _, h, w = tensor.shape
         scale = bundle.scale
@@ -744,26 +997,42 @@ class UpscaleEngine:
         acc = torch.zeros((b, out_ch, h * scale, w * scale), dtype=torch.float32, device=tensor.device)
         weight_acc = torch.zeros((b, 1, h * scale, w * scale), dtype=torch.float32, device=tensor.device)
 
+        # Group equal-sized tiles into micro-batches to keep RTX Tensor Cores saturated
+        grouped: "OrderedDict[Tuple[int, int], List[Tuple[int, int, int, int]]]" = OrderedDict()
         for y0 in ys:
             y1 = min(y0 + tile, h)
             for x0 in xs:
                 x1 = min(x0 + tile, w)
-                patch = tensor[:, :, y0:y1, x0:x1]
-                out_patch = self._forward_padded(bundle, patch).float()
-                _, _, oh, ow = out_patch.shape
+                grouped.setdefault((y1 - y0, x1 - x0), []).append((y0, y1, x0, x1))
 
-                w_mask = self._feather_mask(
-                    oh=oh,
-                    ow=ow,
-                    feather=eff_overlap * scale,
-                    has_left=(x0 > 0),
-                    has_right=(x1 < w),
-                    has_top=(y0 > 0),
-                    has_bottom=(y1 < h),
-                    device=tensor.device,
-                )
-                acc[:, :, y0 * scale : y1 * scale, x0 * scale : x1 * scale] += out_patch * w_mask
-                weight_acc[:, :, y0 * scale : y1 * scale, x0 * scale : x1 * scale] += w_mask
+        eff_batch = max(1, int(batch_size))
+        for coords_list in grouped.values():
+            for idx in range(0, len(coords_list), eff_batch):
+                if cancel_check is not None and cancel_check():
+                    raise ClientDisconnectedError("Client disconnected during tiled GPU inference")
+                chunk = coords_list[idx : idx + eff_batch]
+                if len(chunk) == 1:
+                    y0, y1, x0, x1 = chunk[0]
+                    out_batch = self._forward_padded(bundle, tensor[:, :, y0:y1, x0:x1]).float()
+                else:
+                    patches = [tensor[:, :, y0:y1, x0:x1] for (y0, y1, x0, x1) in chunk]
+                    out_batch = self._forward_padded(bundle, torch.cat(patches, dim=0)).float()
+
+                for item_i, (y0, y1, x0, x1) in enumerate(chunk):
+                    out_patch = out_batch[item_i : item_i + 1]
+                    _, _, oh, ow = out_patch.shape
+                    w_mask = self._feather_mask(
+                        oh=oh,
+                        ow=ow,
+                        feather=eff_overlap * scale,
+                        has_left=(x0 > 0),
+                        has_right=(x1 < w),
+                        has_top=(y0 > 0),
+                        has_bottom=(y1 < h),
+                        device=tensor.device,
+                    )
+                    acc[:, :, y0 * scale : y1 * scale, x0 * scale : x1 * scale] += out_patch * w_mask
+                    weight_acc[:, :, y0 * scale : y1 * scale, x0 * scale : x1 * scale] += w_mask
 
         merged = acc / weight_acc.clamp_min_(1e-6)
         return merged.clamp_(0.0, 1.0)
@@ -782,8 +1051,8 @@ class UpscaleEngine:
             pos += stride
         return starts
 
-    @staticmethod
     def _feather_mask(
+        self,
         oh: int,
         ow: int,
         feather: int,
@@ -793,9 +1062,16 @@ class UpscaleEngine:
         has_bottom: bool,
         device: torch.device,
     ) -> torch.Tensor:
+        f = min(feather, oh // 3, ow // 3)
+        cache_key = (oh, ow, f if f > 1 else 0, has_left, has_right, has_top, has_bottom, str(device))
+        with self._mask_lock:
+            cached = self._mask_cache.get(cache_key)
+            if cached is not None:
+                self._mask_cache.move_to_end(cache_key)
+                return cached
+
         wy = torch.ones(oh, dtype=torch.float32, device=device)
         wx = torch.ones(ow, dtype=torch.float32, device=device)
-        f = min(feather, oh // 3, ow // 3)
         if f > 1:
             ramp = torch.linspace(0.05, 1.0, steps=f, dtype=torch.float32, device=device)
             if has_top:
@@ -806,7 +1082,80 @@ class UpscaleEngine:
                 wx[:f] = ramp
             if has_right:
                 wx[-f:] = torch.flip(ramp, dims=(0,))
-        return (wy.unsqueeze(1) * wx.unsqueeze(0)).unsqueeze(0).unsqueeze(0)
+        mask = (wy.unsqueeze(1) * wx.unsqueeze(0)).unsqueeze(0).unsqueeze(0)
+
+        with self._mask_lock:
+            while len(self._mask_cache) >= 48:
+                self._mask_cache.popitem(last=False)
+            self._mask_cache[cache_key] = mask
+        return mask
+
+    @staticmethod
+    def _gpu_resize(tensor: torch.Tensor, target_w: int, target_h: int) -> torch.Tensor:
+        _, _, cur_h, cur_w = tensor.shape
+        if cur_w == target_w and cur_h == target_h:
+            return tensor
+        is_downscale = (target_h < cur_h) or (target_w < cur_w)
+        src = tensor.float()
+        if is_downscale:
+            try:
+                return torch.nn.functional.interpolate(
+                    src,
+                    size=(target_h, target_w),
+                    mode="bicubic",
+                    align_corners=False,
+                    antialias=True,
+                )
+            except TypeError:
+                return torch.nn.functional.interpolate(
+                    src,
+                    size=(target_h, target_w),
+                    mode="area",
+                )
+        return torch.nn.functional.interpolate(
+            src,
+            size=(target_h, target_w),
+            mode="bicubic",
+            align_corners=False,
+        )
+
+    def _postprocess_tensor_to_rgb(
+        self,
+        out_t: torch.Tensor,
+        orig_w: int,
+        orig_h: int,
+        ink_enhance: bool,
+        scale_mode: str,
+        max_long_edge: int,
+        max_pixels: int,
+        strip_protect: bool,
+    ) -> Tuple[np.ndarray, int, bool]:
+        arr = out_t
+        if ink_enhance:
+            arr = arr.float().mul_(255.0 / 236.0).sub_(10.0 / 236.0).clamp_(0.0, 1.0)
+
+        _, _, raw_h, raw_w = arr.shape
+        target_w, target_h, eff_scale, clamped = compute_target_output_size(
+            orig_w=orig_w,
+            orig_h=orig_h,
+            raw_out_w=raw_w,
+            raw_out_h=raw_h,
+            scale_mode=scale_mode,
+            max_long_edge=max_long_edge,
+            max_pixels=max_pixels,
+            strip_protect=strip_protect,
+        )
+        if target_w != raw_w or target_h != raw_h:
+            arr = self._gpu_resize(arr, target_w, target_h)
+
+        single = arr.squeeze(0).float().clamp_(0.0, 1.0)
+        if single.shape[0] == 1:
+            single = single.repeat(3, 1, 1)
+        elif single.shape[0] > 3:
+            single = single[:3]
+        # Quantize to uint8 on GPU before PCIe D2H copy so transfer memory shrinks by 4x (up to 16x after downscale)
+        uint8_hwc = (single * 255.0).round().to(torch.uint8).permute(1, 2, 0).contiguous()
+        return uint8_hwc.cpu().numpy(), eff_scale, clamped
 
     @staticmethod
     def _tensor_to_rgb(out_t: torch.Tensor) -> np.ndarray:
@@ -815,8 +1164,7 @@ class UpscaleEngine:
             arr = arr.repeat(3, 1, 1)
         elif arr.shape[0] > 3:
             arr = arr[:3]
-        np_img = (arr.permute(1, 2, 0).cpu().numpy() * 255.0).round().astype(np.uint8)
-        return np_img
+        return (arr * 255.0).round().to(torch.uint8).permute(1, 2, 0).contiguous().cpu().numpy()
 
 
 class ZipReadCache:
@@ -881,22 +1229,61 @@ def resolve_under_root(root_str: str, rel_path: str) -> Optional[Path]:
     return candidate
 
 
+def resolve_dav_path(cfg: Dict[str, Any], rel_path: str) -> Optional[Path]:
+    """Resolves WebDAV relative path against comicMappings (longest prefix first) then comicRoot."""
+    cleaned = urllib.parse.unquote(rel_path or "").replace("\\", "/").lstrip("/")
+    mappings = cfg.get("comicMappings") or {}
+    if isinstance(mappings, dict) and mappings:
+        norm_items: List[Tuple[str, str]] = []
+        for k, v in mappings.items():
+            prefix = str(k or "").replace("\\", "/").strip("/")
+            target = str(v or "").strip()
+            if prefix and target:
+                norm_items.append((prefix, target))
+        norm_items.sort(key=lambda item: len(item[0]), reverse=True)
+        cleaned_lower = cleaned.lower()
+        for prefix, target_root in norm_items:
+            prefix_lower = prefix.lower()
+            if cleaned_lower == prefix_lower:
+                return resolve_under_root(target_root, "")
+            if cleaned_lower.startswith(prefix_lower + "/"):
+                sub = cleaned[len(prefix) + 1 :]
+                matched = resolve_under_root(target_root, sub)
+                if matched is not None and matched.exists():
+                    return matched
+
+    comic_root = str(cfg.get("comicRoot", "") or "")
+    return resolve_under_root(comic_root, cleaned)
+
+
 class PriorityJob:
     def __init__(
         self,
         priority: int,
         seq: int,
         handler_sock: Optional[socket.socket],
-        raw_bytes: bytes,
-        params: Dict[str, Any],
+        infer_input: np.ndarray,
+        chosen_entry: ModelDescriptorEntry,
+        ink_enhance: bool = False,
+        scale_mode: str = "native",
+        orig_size: Optional[Tuple[int, int]] = None,
+        max_long_edge: int = 0,
+        max_pixels: int = 0,
+        strip_protect: bool = True,
     ):
         self.priority = priority
         self.seq = seq
         self.handler_sock = handler_sock
-        self.raw_bytes = raw_bytes
-        self.params = params
+        self.infer_input = infer_input
+        self.chosen_entry = chosen_entry
+        self.ink_enhance = ink_enhance
+        self.scale_mode = scale_mode
+        self.orig_size = orig_size
+        self.max_long_edge = max_long_edge
+        self.max_pixels = max_pixels
+        self.strip_protect = strip_protect
         self.done_event = threading.Event()
-        self.result: Optional[Tuple[bytes, str, Dict[str, str]]] = None
+        self.result: Optional[Tuple[np.ndarray, int, bool]] = None
         self.error: Optional[Exception] = None
 
     def __lt__(self, other: "PriorityJob") -> bool:
@@ -917,12 +1304,17 @@ class PriorityJob:
                 if peek == b"":
                     return True
         except Exception:
-            return False
+            return True
         return False
 
 
 class InferenceWorkerCoordinator:
-    """Single-GPU worker fed by a thread-safe PriorityQueue so current-page requests preempt preloaders."""
+    """Single-GPU worker fed by a thread-safe PriorityQueue so current-page requests preempt preloaders.
+
+    Image decode + pre-resize happen on the HTTP thread before enqueuing;
+    post-processing + Lanczos + WebP/JPEG encoding happen back on the HTTP thread after GPU returns,
+    keeping the GPU worker free for the next page immediately.
+    """
 
     def __init__(self, registry: ModelRegistry, pool: VRAMModelPool, engine: UpscaleEngine):
         self.registry = registry
@@ -949,63 +1341,20 @@ class InferenceWorkerCoordinator:
         client_sock: Optional[socket.socket],
         timeout_sec: float = 90.0,
     ) -> Tuple[bytes, str, Dict[str, str]]:
-        with self._lock:
-            self._seq += 1
-            job = PriorityJob(
-                priority=int(priority),
-                seq=self._seq,
-                handler_sock=client_sock,
-                raw_bytes=raw_bytes,
-                params=params,
-            )
-            heapq.heappush(self._heap, job)
-            self._cv.notify()
-
-        if not job.done_event.wait(timeout=timeout_sec):
-            raise TimeoutError("GPU inference timed out")
-        if job.error is not None:
-            raise job.error
-        if job.result is None:
-            raise RuntimeError("Empty inference result")
-        return job.result
-
-    def _run_loop(self) -> None:
-        while True:
-            with self._lock:
-                while not self._heap and not self._stopped:
-                    self._cv.wait(timeout=0.5)
-                if self._stopped:
-                    return
-                job = heapq.heappop(self._heap)
-
-            if job.is_client_disconnected():
-                job.error = BrokenPipeError("Client cancelled/disconnected before GPU start")
-                job.done_event.set()
-                continue
-
-            try:
-                job.result = self._execute_job(job)
-            except Exception as exc:
-                traceback.print_exc()
-                job.error = exc
-            finally:
-                job.done_event.set()
-
-    def _execute_job(self, job: PriorityJob) -> Tuple[bytes, str, Dict[str, str]]:
         t0 = time.time()
-        rgb = decode_image_bytes_to_rgb(job.raw_bytes)
+        rgb = decode_image_bytes_to_rgb(raw_bytes)
         orig_h, orig_w = rgb.shape[:2]
 
-        p = job.params
-        requested_model = p.get("model")
-        bw_model = p.get("bwModel")
-        auto_route_bw = bool(p.get("autoRouteBW", False))
-        ink_enhance = bool(p.get("inkEnhance", False))
-        out_format = str(p.get("format", "webp"))
-        quality = int(p.get("quality", 90))
-        max_long_edge = int(p.get("maxLongEdge", 4096))
-        max_pixels = int(p.get("maxPixels", 32_000_000))
-        scale_mode = str(p.get("scaleMode", "native") or "native").strip().lower()
+        requested_model = params.get("model")
+        bw_model = params.get("bwModel")
+        auto_route_bw = bool(params.get("autoRouteBW", False))
+        ink_enhance = bool(params.get("inkEnhance", False))
+        out_format = str(params.get("format", "webp"))
+        quality = int(params.get("quality", 90))
+        max_long_edge = int(params.get("maxLongEdge", 4096))
+        max_pixels = int(params.get("maxPixels", 32_000_000))
+        strip_protect = bool(params.get("stripProtect", True))
+        scale_mode = str(params.get("scaleMode", "native") or "native").strip().lower()
         if scale_mode not in ("native", "2x_quality", "2x_fast", "1x_restore"):
             scale_mode = "native"
 
@@ -1024,32 +1373,35 @@ class InferenceWorkerCoordinator:
                 "Please place .pth or .safetensors weights inside your configured model directory."
             )
 
-        infer_input = rgb
-        model_native_scale = max(1, int(chosen_entry.scale or 2))
-        if scale_mode == "2x_fast" and model_native_scale > 2 and min(orig_w, orig_h) >= 320:
-            # Pre-downscale input so 4x model outputs ~2x directly, reducing GPU compute by ~75%
-            pre_ratio = 2.0 / float(model_native_scale)
-            pre_w = max(64, int(round(orig_w * pre_ratio)))
-            pre_h = max(64, int(round(orig_h * pre_ratio)))
-            infer_input = resize_rgb_exact(rgb, pre_w, pre_h)
+        with self._lock:
+            self._seq += 1
+            job = PriorityJob(
+                priority=int(priority),
+                seq=self._seq,
+                handler_sock=client_sock,
+                infer_input=rgb,
+                chosen_entry=chosen_entry,
+                ink_enhance=ink_enhance,
+                scale_mode=scale_mode,
+                orig_size=(orig_w, orig_h),
+                max_long_edge=max_long_edge,
+                max_pixels=max_pixels,
+                strip_protect=strip_protect,
+            )
+            heapq.heappush(self._heap, job)
+            self._cv.notify()
 
-        out_rgb, applied_scale = self.engine.infer(infer_input, chosen_entry)
-        if ink_enhance:
-            out_rgb = apply_ink_enhance(out_rgb)
+        if not job.done_event.wait(timeout=timeout_sec):
+            raise TimeoutError("GPU inference timed out")
+        if job.error is not None:
+            raise job.error
+        if job.result is None:
+            raise RuntimeError("Empty inference result")
 
-        effective_scale = applied_scale
-        if scale_mode in ("2x_quality", "2x_fast"):
-            out_rgb = resize_rgb_exact(out_rgb, orig_w * 2, orig_h * 2)
-            effective_scale = 2
-        elif scale_mode == "1x_restore":
-            out_rgb = resize_rgb_exact(out_rgb, orig_w, orig_h)
-            effective_scale = 1
+        out_rgb, effective_scale, clamped = job.result
+        if job.is_client_disconnected():
+            raise ClientDisconnectedError("Client disconnected before HTTP response encode")
 
-        out_rgb, clamped = resize_rgb_if_needed(
-            out_rgb,
-            max_long_edge=max_long_edge,
-            max_pixels=max_pixels,
-        )
         out_h, out_w = out_rgb.shape[:2]
         encoded, mime_type = encode_rgb_to_bytes(out_rgb, fmt=out_format, quality=quality)
 
@@ -1066,6 +1418,43 @@ class InferenceWorkerCoordinator:
         }
         return encoded, mime_type, headers
 
+    def _run_loop(self) -> None:
+        while True:
+            with self._lock:
+                while not self._heap and not self._stopped:
+                    self._cv.wait(timeout=0.5)
+                if self._stopped:
+                    return
+                job = heapq.heappop(self._heap)
+
+            if job.is_client_disconnected():
+                job.error = ClientDisconnectedError("Client cancelled/disconnected before GPU start")
+                job.done_event.set()
+                continue
+
+            try:
+                job.result = self.engine.infer(
+                    job.infer_input,
+                    job.chosen_entry,
+                    cancel_check=job.is_client_disconnected,
+                    ink_enhance=job.ink_enhance,
+                    scale_mode=job.scale_mode,
+                    orig_size=job.orig_size,
+                    max_long_edge=job.max_long_edge,
+                    max_pixels=job.max_pixels,
+                    strip_protect=job.strip_protect,
+                )
+            except ClientDisconnectedError as exc:
+                job.error = exc
+            except Exception as exc:
+                if is_client_disconnect_exc(exc):
+                    job.error = exc
+                else:
+                    traceback.print_exc()
+                    job.error = exc
+            finally:
+                job.done_event.set()
+
 
 class AppRuntimeState:
     def __init__(self, config_path: Path):
@@ -1075,6 +1464,7 @@ class AppRuntimeState:
         self.pool = VRAMModelPool(
             max_models=int(self.cfg.get("maxLoadedModels", 3)),
             prefer_fp16=bool(self.cfg.get("preferFP16", True)),
+            registry=self.registry,
         )
         self.engine = UpscaleEngine(self.pool, self.cfg)
         self.coordinator = InferenceWorkerCoordinator(self.registry, self.pool, self.engine)
@@ -1093,6 +1483,12 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
 
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        _, exc, _ = sys.exc_info()
+        if exc is not None and is_client_disconnect_exc(exc):
+            return
+        super().handle_error(request, client_address)
+
 
 class UpscalerHTTPHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -1105,21 +1501,36 @@ class UpscalerHTTPHandler(BaseHTTPRequestHandler):
         print(f"[HTTP] {self.address_string()} - {msg}")
 
     def _send_json(self, code: int, payload: Any) -> None:
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+        except Exception as exc:
+            if not is_client_disconnect_exc(exc):
+                raise
 
     def _send_html(self, code: int, body_str: str) -> None:
-        body = body_str.encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            body = body_str.encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except Exception as exc:
+            if not is_client_disconnect_exc(exc):
+                raise
+
+    def _is_loopback_client(self) -> bool:
+        try:
+            ip = str(self.client_address[0] or "").strip()
+        except Exception:
+            return False
+        return ip in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 
     def _check_auth(self) -> bool:
         token = str(self.state.cfg.get("token", "") or "").strip()
@@ -1129,6 +1540,38 @@ class UpscalerHTTPHandler(BaseHTTPRequestHandler):
         if auth == f"Bearer {token}" or self.headers.get("X-Access-Token", "") == token:
             return True
         self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Invalid or missing Bearer token"})
+        return False
+
+    def _check_dashboard_auth(self) -> bool:
+        token = str(self.state.cfg.get("token", "") or "").strip()
+        if not token or self._is_loopback_client():
+            return True
+        auth = self.headers.get("Authorization", "")
+        if auth == f"Bearer {token}" or self.headers.get("X-Access-Token", "") == token:
+            return True
+        if auth.lower().startswith("basic "):
+            try:
+                decoded = base64.b64decode(auth[6:].strip()).decode("utf-8", errors="replace")
+                if ":" in decoded:
+                    _, pwd = decoded.split(":", 1)
+                    if pwd == token:
+                        return True
+                elif decoded == token:
+                    return True
+            except Exception:
+                pass
+        try:
+            msg = "Unauthorized: please enter token as password (username can be anything)."
+            body = msg.encode("utf-8")
+            self.send_response(HTTPStatus.UNAUTHORIZED)
+            self.send_header("WWW-Authenticate", 'Basic realm="KedaPCUpscaler Dashboard"')
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except Exception as exc:
+            if not is_client_disconnect_exc(exc):
+                raise
         return False
 
     def _read_body(self, max_bytes: int = 40 * 1024 * 1024) -> bytes:
@@ -1146,48 +1589,62 @@ class UpscalerHTTPHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         route = parsed.path
 
-        if route == "/" or route == "/dashboard":
-            self._handle_dashboard()
-            return
-        if route == "/v1/health":
-            if not self._check_auth():
+        try:
+            if route == "/" or route == "/dashboard":
+                if not self._check_dashboard_auth():
+                    return
+                self._handle_dashboard()
                 return
-            self._handle_health()
-            return
-        if route == "/v1/models":
-            if not self._check_auth():
+            if route == "/v1/health":
+                if not self._check_auth():
+                    return
+                self._handle_health()
                 return
-            self._handle_models(parsed.query)
-            return
+            if route == "/v1/models":
+                if not self._check_auth():
+                    return
+                self._handle_models(parsed.query)
+                return
 
-        self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown endpoint: {route}"})
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown endpoint: {route}"})
+        except Exception as exc:
+            if is_client_disconnect_exc(exc):
+                return
+            raise
 
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         route = parsed.path
 
-        if route == "/dashboard/save":
-            self._handle_dashboard_save()
-            return
-        if not self._check_auth():
-            return
+        try:
+            if route == "/dashboard/save":
+                if not self._check_dashboard_auth():
+                    return
+                self._handle_dashboard_save()
+                return
+            if not self._check_auth():
+                return
 
-        if route == "/v1/upscale":
-            self._handle_upscale_bytes(parsed.query)
-            return
-        if route == "/v1/upscale-dav":
-            self._handle_upscale_dav()
-            return
-        if route == "/v1/models/rescan":
-            count = self.state.registry.scan()
-            self._send_json(HTTPStatus.OK, {"ok": True, "count": count})
-            return
-        if route == "/v1/vram/clear":
-            self.state.pool.clear()
-            self._send_json(HTTPStatus.OK, {"ok": True})
-            return
+            if route == "/v1/upscale":
+                self._handle_upscale_bytes(parsed.query)
+                return
+            if route == "/v1/upscale-dav":
+                self._handle_upscale_dav()
+                return
+            if route == "/v1/models/rescan":
+                count = self.state.registry.scan()
+                self._send_json(HTTPStatus.OK, {"ok": True, "count": count})
+                return
+            if route == "/v1/vram/clear":
+                self.state.pool.clear()
+                self._send_json(HTTPStatus.OK, {"ok": True})
+                return
 
-        self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown endpoint: {route}"})
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown endpoint: {route}"})
+        except Exception as exc:
+            if is_client_disconnect_exc(exc):
+                return
+            raise
 
     def _handle_health(self) -> None:
         cuda_ok = torch.cuda.is_available()
@@ -1204,7 +1661,12 @@ class UpscalerHTTPHandler(BaseHTTPRequestHandler):
                 pass
 
         comic_root = str(self.state.cfg.get("comicRoot", "") or "").strip()
-        dav_ok = bool(comic_root and Path(os.path.expanduser(comic_root)).exists())
+        mappings = self.state.cfg.get("comicMappings") or {}
+        has_valid_mapping = isinstance(mappings, dict) and any(
+            str(v or "").strip() and Path(os.path.expanduser(str(v).strip())).exists()
+            for v in mappings.values()
+        )
+        dav_ok = bool((comic_root and Path(os.path.expanduser(comic_root)).exists()) or has_valid_mapping)
         loaded_names = self.state.pool.loaded_names()
         model_count = len(self.state.registry.list_payload(self.state.pool.loaded_ids()))
 
@@ -1260,6 +1722,7 @@ class UpscalerHTTPHandler(BaseHTTPRequestHandler):
                 "maxLongEdge": int(opt("X-Max-Long-Edge", "maxLongEdge", self.state.cfg.get("defaultMaxLongEdge", 4096))),
                 "maxPixels": int(opt("X-Max-Pixels", "maxPixels", self.state.cfg.get("defaultMaxPixels", 32000000))),
                 "scaleMode": str(opt("X-Target-Scale-Mode", "scaleMode", "native")),
+                "stripProtect": str(opt("X-Strip-Protect", "stripProtect", "1")).lower() in ("1", "true", "yes"),
             }
 
             encoded, mime_type, extra_headers = self.state.coordinator.submit(
@@ -1283,12 +1746,13 @@ class UpscalerHTTPHandler(BaseHTTPRequestHandler):
                 f"{extra_headers.get('X-Output-Size', '?')} ({scale_disp}) | {model_disp} | {extra_headers.get('X-Inference-Ms', '?')}ms",
                 flush=True,
             )
-        except BrokenPipeError:
-            pass
-        except FileNotFoundError as exc:
-            print(f"[404] {exc}")
-            self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
         except Exception as exc:
+            if is_client_disconnect_exc(exc):
+                return
+            if isinstance(exc, FileNotFoundError):
+                print(f"[404] {exc}")
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                return
             print(f"[500] /v1/upscale failed: {exc}")
             self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
 
@@ -1298,9 +1762,8 @@ class UpscalerHTTPHandler(BaseHTTPRequestHandler):
             req_json = json.loads(body.decode("utf-8"))
             remote_path = str(req_json.get("remotePath", "") or "")
             zip_entry = req_json.get("zipEntry")
-            comic_root = str(self.state.cfg.get("comicRoot", "") or "")
 
-            resolved = resolve_under_root(comic_root, remote_path)
+            resolved = resolve_dav_path(self.state.cfg, remote_path)
             if resolved is None or not resolved.exists():
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found_on_disk"})
                 return
@@ -1327,6 +1790,7 @@ class UpscalerHTTPHandler(BaseHTTPRequestHandler):
                 "maxLongEdge": int(req_json.get("maxLongEdge", self.state.cfg.get("defaultMaxLongEdge", 4096))),
                 "maxPixels": int(req_json.get("maxPixels", self.state.cfg.get("defaultMaxPixels", 32000000))),
                 "scaleMode": str(req_json.get("scaleMode", "native")),
+                "stripProtect": bool(req_json.get("stripProtect", True)),
             }
 
             encoded, mime_type, extra_headers = self.state.coordinator.submit(
@@ -1351,13 +1815,14 @@ class UpscalerHTTPHandler(BaseHTTPRequestHandler):
                 f"{extra_headers.get('X-Output-Size', '?')} ({scale_disp}) | {model_disp} | {extra_headers.get('X-Inference-Ms', '?')}ms",
                 flush=True,
             )
-        except BrokenPipeError:
-            pass
-        except FileNotFoundError as exc:
-            print(f"[404] {exc}")
-            self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
         except Exception as exc:
-            print(f"[500] /v1/upscale failed: {exc}")
+            if is_client_disconnect_exc(exc):
+                return
+            if isinstance(exc, FileNotFoundError):
+                print(f"[404] {exc}")
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                return
+            print(f"[500] /v1/upscale-dav failed: {exc}")
             self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
 
     def _handle_dashboard(self) -> None:
@@ -1385,6 +1850,10 @@ class UpscalerHTTPHandler(BaseHTTPRequestHandler):
 
         model_dirs_str = "\n".join(cfg.get("modelDirs", []))
         comic_root = str(cfg.get("comicRoot", "") or "")
+        mappings_raw = cfg.get("comicMappings") or {}
+        mappings_str = "\n".join(
+            f"{k}={v}" for k, v in mappings_raw.items()
+        ) if isinstance(mappings_raw, dict) else ""
         token = str(cfg.get("token", "") or "")
         max_loaded = int(cfg.get("maxLoadedModels", 3))
         prefer_fp16 = bool(cfg.get("preferFP16", True))
@@ -1431,7 +1900,10 @@ class UpscalerHTTPHandler(BaseHTTPRequestHandler):
       <label>WebDAV / chfsgui 漫画本地根目录（填同一目录可开启 0 上传硬盘直读，留空也可正常走传图模式）</label>
       <input type="text" name="comicRoot" value="{html.escape(comic_root)}" placeholder="例如 D:\\MangaLibrary" />
 
-      <label>访问密钥 Token（留空不校验；若映射公网强烈建议设置）</label>
+      <label>多目录前缀映射（可选，每行一条「WebDAV前缀=本地路径」，用于 Alist / 多盘符挂载）</label>
+      <textarea name="comicMappings" rows="2" placeholder="/日漫=D:\\Manga&#10;/韩漫=E:\\Webtoon">{html.escape(mappings_str)}</textarea>
+
+      <label>访问密钥 Token（留空不校验；设好后公网访问控制台与 API 均受保护）</label>
       <input type="text" name="token" value="{html.escape(token)}" placeholder="可选安全密钥" />
 
       <label>最多同时常驻显存的模型数（RTX 3060 12G 推荐 2~3 个）</label>
@@ -1462,6 +1934,16 @@ class UpscalerHTTPHandler(BaseHTTPRequestHandler):
         model_dirs_raw = form.get("modelDirs", [""])[0]
         model_dirs = [line.strip() for line in model_dirs_raw.splitlines() if line.strip()]
         comic_root = form.get("comicRoot", [""])[0].strip()
+        mappings_raw = form.get("comicMappings", [""])[0]
+        comic_mappings: Dict[str, str] = {}
+        for line in mappings_raw.splitlines():
+            line = line.strip()
+            if "=" in line:
+                k, v = line.split("=", 1)
+                k = k.strip()
+                v = v.strip()
+                if k and v:
+                    comic_mappings[k] = v
         token = form.get("token", [""])[0].strip()
         try:
             max_loaded = max(1, min(6, int(form.get("maxLoadedModels", ["3"])[0])))
@@ -1472,6 +1954,7 @@ class UpscalerHTTPHandler(BaseHTTPRequestHandler):
         self.state.reload_config_values({
             "modelDirs": model_dirs,
             "comicRoot": comic_root,
+            "comicMappings": comic_mappings,
             "token": token,
             "maxLoadedModels": max_loaded,
             "preferFP16": prefer_fp16,

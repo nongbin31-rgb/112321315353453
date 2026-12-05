@@ -38,6 +38,33 @@ public enum ImageUpscalerModel: String, Codable, CaseIterable, Identifiable {
             return "将超分运算交给电脑 RTX 显卡（直接复用 chaiNNer 原生权重库），WebDAV 同机漫画 0 上传硬盘直读，满血运行 DAT2 / HAT / RealPLKSR"
         }
     }
+    /// 统一生成阅读器超分进度胶囊文案（兼容端侧百分比、电脑推理中及电脑离线端侧替补）
+    public static func formatProgressBadgeText(
+        modelDisplayName: String,
+        scaleFactor: Int,
+        progress: String,
+        compact: Bool
+    ) -> String {
+        let trimmed = progress.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return compact
+                ? "\(modelDisplayName) 超分中"
+                : "正在执行 \(modelDisplayName) \(scaleFactor)x 超分..."
+        }
+        if trimmed.hasPrefix("端侧替补") {
+            return compact
+                ? "电脑离线 · \(trimmed)"
+                : "电脑离线，正在执行\(trimmed)..."
+        }
+        if !trimmed.contains("%") {
+            return compact
+                ? "\(modelDisplayName) · \(trimmed)"
+                : "正在执行 \(modelDisplayName) \(scaleFactor)x · \(trimmed)"
+        }
+        return compact
+            ? "\(modelDisplayName) 超分中 \(trimmed)"
+            : "正在执行 \(modelDisplayName) \(scaleFactor)x 超分 \(trimmed)"
+    }
 }
 
 // 保持向前兼容别名
