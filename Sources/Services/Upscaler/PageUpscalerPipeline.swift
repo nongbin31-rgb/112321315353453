@@ -694,7 +694,7 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
         let rawScale = max(1, config.outputScaleFactor)
         guard config.model == .remotePC else { return rawScale }
         let maxEdge = config.bypassSizeLimit
-            ? min(ImageUpscalerConfig.hardMaxOutputDimension, max(config.remotePC.maxOutputLongEdge, 6144))
+            ? min(ImageUpscalerConfig.hardMaxOutputDimension, max(config.remotePC.maxOutputLongEdge, 8192))
             : config.remotePC.maxOutputLongEdge
 
         // 竖向长条漫（高 >= 宽 * 2）由服务端按宽边与 GPU 硬限高(16384)保护，不按 4096 高度误压倍率

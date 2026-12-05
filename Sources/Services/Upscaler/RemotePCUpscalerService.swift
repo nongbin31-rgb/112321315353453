@@ -114,7 +114,7 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
         let origSize = Self.pixelDimensions(of: image)
         let scale = max(1, config.outputScaleFactor)
         let maxLongEdge = config.bypassSizeLimit
-            ? min(ImageUpscalerConfig.hardMaxOutputDimension, max(config.remotePC.maxOutputLongEdge, 6144))
+            ? min(ImageUpscalerConfig.hardMaxOutputDimension, max(config.remotePC.maxOutputLongEdge, 8192))
             : config.remotePC.maxOutputLongEdge
         let maxPixels = config.bypassSizeLimit
             ? ImageUpscalerConfig.hardMaxOutputPixelCount

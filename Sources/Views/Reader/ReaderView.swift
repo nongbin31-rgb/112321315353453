@@ -3843,6 +3843,18 @@ private struct ReaderUpscalerSheet: View {
                                 Text(mode.displayName).tag(mode)
                             }
                         }
+
+                        let nativeScale = RemotePCUpscalerRegistrySnapshot.scaleFactor(for: config.remotePC.modelID)
+                        let effectiveMaxEdge = config.bypassSizeLimit
+                            ? min(ImageUpscalerConfig.hardMaxOutputDimension, max(config.remotePC.maxOutputLongEdge, 8192))
+                            : config.remotePC.maxOutputLongEdge
+                        Text(
+                            config.remotePC.outputScaleMode == .native && nativeScale >= 4 && effectiveMaxEdge <= 4096
+                                ? "当前模型原生 \(nativeScale)x；普通页受最长边 \(effectiveMaxEdge)px 上限保护会缩回约 2.x，可在 PC 控制台调高上限或开启“解除超分尺寸限制”。"
+                                : "当前策略：\(config.remotePC.outputScaleMode.subtitle)"
+                        )
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                     }
 
                     NavigationLink(destination: FlagshipUpscalerStoreView()) {

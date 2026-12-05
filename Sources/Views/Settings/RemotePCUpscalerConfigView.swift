@@ -506,7 +506,9 @@ public struct RemotePCUpscalerConfigView: View {
                     Picker("最长边上限", selection: $store.upscalerConfig.remotePC.maxOutputLongEdge) {
                         Text("3072 px (极省流)").tag(3072)
                         Text("4096 px (推荐视网膜)").tag(4096)
-                        Text("5120 px (巨屏极限)").tag(5120)
+                        Text("5120 px (巨屏推荐)").tag(5120)
+                        Text("6144 px (4x 高清)").tag(6144)
+                        Text("8192 px (4x 满血原图)").tag(8192)
                     }
                     .pickerStyle(.menu)
                 }

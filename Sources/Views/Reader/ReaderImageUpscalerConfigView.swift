@@ -337,6 +337,10 @@ public struct ReaderImageUpscalerConfigView: View {
                 // 首次进入时自动运行一次预览
                 triggerPreviewEnhance()
             }
+            .onChange(of: store.upscalerConfig.reloadKey) { _ in
+                // 切换超分引擎、输出放大倍率、预设或尺寸限制时自动重算对比图
+                triggerPreviewEnhance()
+            }
             .onDisappear {
                 previewTask?.cancel()
                 previewTask = nil
@@ -806,6 +810,7 @@ public struct ReaderImageUpscalerConfigView: View {
         let start = CFAbsoluteTimeGetCurrent()
         do {
             let result: UIImage
+            var remoteNotice: String? = nil
             switch store.upscalerConfig.model {
             case .anime4k:
                 result = try await Anime4kService.shared.enhance(
@@ -869,17 +874,24 @@ public struct ReaderImageUpscalerConfigView: View {
                     }
                 )
                 result = remoteOut.image
+                remoteNotice = remoteOut.notice
             }
 
             guard !Task.isCancelled else { return }
             let elapsed = CFAbsoluteTimeGetCurrent() - start
+            let origDim = Self.pixelDimensions(of: target)
+            let outDim = Self.pixelDimensions(of: result)
+            let ratioVal = Double(max(outDim.width, outDim.height)) / Double(max(1, max(origDim.width, origDim.height)))
+            let ratioText = String(format: "%.2gx", ratioVal)
+            let secStr = String(format: "%.2f", elapsed)
+            let extraNotice = remoteNotice.map { " · \($0)" } ?? ""
+
             await MainActor.run {
                 guard self.previewGeneration == generation else { return }
                 self.upscaledImage = result
                 self.isEnhancing = false
                 self.enhanceProgressText = ""
-                let secStr = String(format: "%.3f", elapsed)
-                self.performanceResult = "运行时长：\(secStr)s，可放大查看细节，单击图像隐藏面板"
+                self.performanceResult = "\(origDim.width)×\(origDim.height) → \(outDim.width)×\(outDim.height) (\(ratioText)) · \(secStr)s\(extraNotice)"
             }
         } catch is CancellationError {
             await MainActor.run {
@@ -897,6 +909,21 @@ public struct ReaderImageUpscalerConfigView: View {
                 self.performanceResult = "超分失败: \(error.localizedDescription)"
             }
         }
+    }
+
+    private static func pixelDimensions(of image: UIImage) -> (width: Int, height: Int) {
+        if let cg = image.cgImage {
+            switch image.imageOrientation {
+            case .left, .leftMirrored, .right, .rightMirrored:
+                return (cg.height, cg.width)
+            default:
+                return (cg.width, cg.height)
+            }
+        }
+        return (
+            max(1, Int((image.size.width * image.scale).rounded())),
+            max(1, Int((image.size.height * image.scale).rounded()))
+        )
     }
 
     // MARK: - FAQ 弹窗
