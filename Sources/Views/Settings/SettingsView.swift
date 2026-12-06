@@ -654,7 +654,6 @@ public struct SettingsView: View {
     }
 
     @ViewBuilder
-    @ViewBuilder
     private var glassAppearanceSettingsSection: some View {
         let palette = AppTheme.palette(for: store.appVisualTheme)
         let isDefault = abs(store.appGlassBlur - AppStore.defaultGlassBlur) < 0.05
@@ -824,6 +823,7 @@ public struct SettingsView: View {
         )
     }
 
+    @ViewBuilder
     private func visualThemeOptionCard(_ option: AppVisualTheme) -> some View {
         let isSelected = store.appVisualTheme == option
         let activePalette = AppTheme.palette(for: store.appVisualTheme)
