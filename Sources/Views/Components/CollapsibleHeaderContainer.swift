@@ -205,7 +205,9 @@ public final class CollapsibleHeaderController: ObservableObject {
     public func attachIfNeeded(to scrollView: UIScrollView) {
         let currentY = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
         syncEdgeEffects(for: scrollView, y: currentY)
-        scrollView.scrollsToTop = true
+        if !scrollView.scrollsToTop {
+            scrollView.scrollsToTop = true
+        }
         applyRefreshControlOffsetIfNeeded(to: scrollView)
 
         guard observedScrollView !== scrollView else { return }
@@ -359,35 +361,66 @@ public struct ScrollViewAncestorProbe: UIViewRepresentable {
     public final class ProbeUIView: UIView {
         var searchSiblings: Bool = false
         var onResolve: ((UIScrollView) -> Void)?
+        private weak var lastResolvedScrollView: UIScrollView?
+        private var isResolveScheduled = false
 
         public override func didMoveToWindow() {
             super.didMoveToWindow()
-            resolveScrollViewIfNeeded()
+            if window == nil {
+                lastResolvedScrollView = nil
+            } else {
+                scheduleResolveScrollViewIfNeeded(force: true)
+            }
         }
 
         public override func layoutSubviews() {
             super.layoutSubviews()
-            resolveScrollViewIfNeeded()
+            if let existing = lastResolvedScrollView, existing.window === window, existing.window != nil {
+                return
+            }
+            scheduleResolveScrollViewIfNeeded(force: false)
         }
 
         func resolveScrollViewIfNeeded() {
+            scheduleResolveScrollViewIfNeeded(force: false)
+        }
+
+        private func scheduleResolveScrollViewIfNeeded(force: Bool) {
             guard window != nil else { return }
-            // 1. 优先沿父视图链向上查找纵向滚动宿主（ScrollView / List 行内探针）
+            if !force, let existing = lastResolvedScrollView, existing.window === window {
+                return
+            }
+            guard !isResolveScheduled else { return }
+            isResolveScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isResolveScheduled = false
+                self.performResolveScrollViewIfNeeded()
+            }
+        }
+
+        private func performResolveScrollViewIfNeeded() {
+            guard let activeWindow = window else { return }
+            // 1. 优先沿父视图链向上查找纵向滚动宿主（ScrollView）
             var cursor = superview
             while let current = cursor {
                 if let sv = current as? UIScrollView, Self.isPrimaryVerticalScrollView(sv) {
-                    onResolve?(sv)
+                    if lastResolvedScrollView !== sv || sv.window === activeWindow {
+                        lastResolvedScrollView = sv
+                        onResolve?(sv)
+                    }
                     return
                 }
                 cursor = current.superview
             }
 
-            // 2. 可选：在近邻父容器的子视图树中查找纵向 UITableView / UICollectionView（List 外层兜底）
+            // 2. 可选：在近邻父容器的子视图树中查找纵向滚动宿主（List 外层兜底，限制最多向上 2 层防止越出当前控制器）
             if searchSiblings {
                 var host = superview
-                for _ in 0..<3 {
+                for _ in 0..<2 {
                     guard let container = host else { break }
                     if let found = Self.findVerticalScrollView(in: container, depth: 0) {
+                        lastResolvedScrollView = found
                         onResolve?(found)
                         return
                     }
@@ -515,17 +548,36 @@ private enum PureGaussianBackdropFactory {
     static func makeBackdropLayer() -> CALayer? {
         guard let cls = backdropClass else { return nil }
         let layer = cls.init()
-        let setWindowServerAwareSel = NSSelectorFromString("setWindowServerAware:")
-        if layer.responds(to: setWindowServerAwareSel) {
-            layer.setValue(true, forKey: "windowServerAware")
+        // 仅在当前 App 窗口内采集下层视图，避免 cross-window 全局采样组在 Tab 切换脱离窗口后丢失或串台
+        if layer.responds(to: NSSelectorFromString("setWindowServerAware:")) {
+            layer.setValue(NSNumber(value: false), forKey: "windowServerAware")
+        }
+        if layer.responds(to: NSSelectorFromString("setScale:")) {
+            layer.setValue(NSNumber(value: 1.0), forKey: "scale")
+        }
+        if layer.responds(to: NSSelectorFromString("setEnabled:")) {
+            layer.setValue(NSNumber(value: true), forKey: "enabled")
         }
         return layer
     }
 
     static func makeGaussianFilter(radius: Double) -> NSObject? {
+        guard let cls = filterClass else { return nil }
+
+        // 注意：CAFilter 是 QuartzCore 类，不具备 CIFilter 的 -inputKeys，也不能用 setInputRadius: 判断；
+        // 通过 +filterTypes 核验系统支持 "gaussianBlur" 后再用 KVC 写入 inputRadius / inputNormalizeEdges
+        let filterTypesSel = NSSelectorFromString("filterTypes")
+        if let typesMethod = class_getClassMethod(cls, filterTypesSel) {
+            typealias TypesGetter = @convention(c) (AnyClass, Selector) -> NSArray?
+            let getTypes = unsafeBitCast(method_getImplementation(typesMethod), to: TypesGetter.self)
+            if let supported = getTypes(cls, filterTypesSel) as? [String],
+               !supported.contains("gaussianBlur") {
+                return nil
+            }
+        }
+
         let selector = NSSelectorFromString("filterWithType:")
-        guard let cls = filterClass,
-              let method = class_getClassMethod(cls, selector) else {
+        guard let method = class_getClassMethod(cls, selector) else {
             return nil
         }
         typealias FilterFactory = @convention(c) (AnyClass, Selector, NSString) -> NSObject?
@@ -533,15 +585,18 @@ private enum PureGaussianBackdropFactory {
         guard let filter = fn(cls, selector, "gaussianBlur" as NSString) else {
             return nil
         }
-        let keys: [String] = filter.responds(to: NSSelectorFromString("inputKeys"))
-            ? ((filter.value(forKey: "inputKeys") as? [String]) ?? [])
-            : []
-        let hasRadius = keys.contains("inputRadius") || filter.responds(to: NSSelectorFromString("setInputRadius:"))
-        guard hasRadius else { return nil }
-        filter.setValue(NSNumber(value: max(0.0, radius)), forKey: "inputRadius")
-        if keys.contains("inputNormalizeEdges") || filter.responds(to: NSSelectorFromString("setInputNormalizeEdges:")) {
-            filter.setValue(true, forKey: "inputNormalizeEdges")
+
+        if filter.responds(to: NSSelectorFromString("type")),
+           let filterType = filter.value(forKey: "type") as? String,
+           filterType != "gaussianBlur" {
+            return nil
         }
+
+        if filter.responds(to: NSSelectorFromString("setDefaults")) {
+            filter.perform(NSSelectorFromString("setDefaults"))
+        }
+        filter.setValue(NSNumber(value: max(0.0, radius)), forKey: "inputRadius")
+        filter.setValue(NSNumber(value: true), forKey: "inputNormalizeEdges")
         return filter
     }
 }
@@ -602,6 +657,7 @@ private final class ProgressiveBlurContainerUIView: UIView {
     private var fallbackEffectView: UIVisualEffectView?
     private var fallbackMaskLayer: CAGradientLayer?
     private var fallbackAnimator: UIViewPropertyAnimator?
+    private var needsFallbackRebuild = false
     private var activeObserver: NSObjectProtocol?
 
     private var currentIsDark: Bool?
@@ -612,6 +668,7 @@ private final class ProgressiveBlurContainerUIView: UIView {
     private var safeEdgePlateauScale: CGFloat = 1.0
     private var fromBottom: Bool = false
     private var currentVisible = false
+    private var currentEffectiveVisible = false
     private var visibilityGeneration: UInt = 0
 
     override init(frame: CGRect) {
@@ -690,6 +747,7 @@ private final class ProgressiveBlurContainerUIView: UIView {
     ) {
         let clampedBlur = min(max(blurRadius, 0.0), 24.0)
         let clampedSafeScale = min(max(safeEdgePlateauScale, 0.0), 1.0)
+        let effectiveVisible = isVisible && clampedBlur > 0.05
         let styleChanged = (currentIsDark != isDark)
         let blurChanged = abs(self.blurRadius - clampedBlur) > 0.01
         let geometryChanged = (self.fromBottom != fromBottom)
@@ -697,7 +755,7 @@ private final class ProgressiveBlurContainerUIView: UIView {
             || abs(self.coveredContentHeight - coveredContentHeight) > 0.5
             || abs(self.plateauContentRatio - plateauContentRatio) > 0.01
             || abs(self.safeEdgePlateauScale - clampedSafeScale) > 0.01
-        let visibilityChanged = (self.currentVisible != isVisible)
+        let visibilityChanged = (self.currentVisible != isVisible) || (self.currentEffectiveVisible != effectiveVisible)
 
         self.currentIsDark = isDark
         self.blurRadius = clampedBlur
@@ -707,23 +765,24 @@ private final class ProgressiveBlurContainerUIView: UIView {
         self.safeEdgePlateauScale = clampedSafeScale
         self.fromBottom = fromBottom
         self.currentVisible = isVisible
+        self.currentEffectiveVisible = effectiveVisible
 
         if usesPureBackdrop {
             if blurChanged {
                 updatePureBlurRadius()
             }
             if visibilityChanged || !animated || blurChanged {
-                syncPureVisibility(isVisible: isVisible && clampedBlur > 0.05, animated: animated)
+                syncPureVisibility(isVisible: effectiveVisible, animated: animated)
             }
         } else {
-            if styleChanged || fallbackAnimator == nil {
+            if styleChanged || fallbackAnimator == nil || fallbackAnimator?.state == .stopped {
                 rebuildFallbackAnimator(isDark: isDark)
             } else if blurChanged {
                 fallbackAnimator?.fractionComplete = Self.fallbackFraction(for: clampedBlur)
             }
             if visibilityChanged || !animated || blurChanged {
-                let targetAlpha: CGFloat = (isVisible && clampedBlur > 0.05) ? 1.0 : 0.0
-                if animated {
+                let targetAlpha: CGFloat = effectiveVisible ? 1.0 : 0.0
+                if animated && window != nil {
                     UIView.animate(withDuration: 0.20, delay: 0, options: [.beginFromCurrentState, .curveEaseInOut]) {
                         self.fallbackEffectView?.alpha = targetAlpha
                     }
@@ -761,7 +820,7 @@ private final class ProgressiveBlurContainerUIView: UIView {
             backdrop.isHidden = false
         }
 
-        if animated {
+        if animated && window != nil {
             let fromOpacity = mask.presentation()?.opacity ?? mask.opacity
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -777,7 +836,7 @@ private final class ProgressiveBlurContainerUIView: UIView {
 
             if !isVisible {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
-                    guard let self, self.visibilityGeneration == token, !self.currentVisible else { return }
+                    guard let self, self.visibilityGeneration == token, !self.currentEffectiveVisible else { return }
                     self.backdropLayer?.isHidden = true
                 }
             }
@@ -801,12 +860,19 @@ private final class ProgressiveBlurContainerUIView: UIView {
         fallbackAnimator?.stopAnimation(true)
         fallbackAnimator = nil
         guard let effectView = fallbackEffectView else { return }
+        guard window != nil, bounds.height > 1 else {
+            needsFallbackRebuild = true
+            return
+        }
+        needsFallbackRebuild = false
         let style: UIBlurEffect.Style = isDark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight
         effectView.effect = nil
         let anim = UIViewPropertyAnimator(duration: 1.0, curve: .linear) {
             effectView.effect = UIBlurEffect(style: style)
         }
         anim.pausesOnCompletion = true
+        anim.startAnimation()
+        anim.pauseAnimation()
         anim.fractionComplete = Self.fallbackFraction(for: blurRadius)
         fallbackAnimator = anim
     }
@@ -823,8 +889,20 @@ private final class ProgressiveBlurContainerUIView: UIView {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         guard window != nil else { return }
-        if !usesPureBackdrop, let isDark = currentIsDark {
-            rebuildFallbackAnimator(isDark: isDark)
+        if usesPureBackdrop {
+            // 切出 Tab / 推入子页脱离窗口再切回时，重同步 CABackdropLayer 激活态、高斯半径与 mask 透明度
+            if let backdrop = backdropLayer {
+                if backdrop.responds(to: NSSelectorFromString("setEnabled:")) {
+                    backdrop.setValue(NSNumber(value: true), forKey: "enabled")
+                }
+            }
+            updatePureBlurRadius()
+            syncPureVisibility(isVisible: currentEffectiveVisible, animated: false)
+        } else {
+            fallbackEffectView?.alpha = currentEffectiveVisible ? 1.0 : 0.0
+            if let isDark = currentIsDark {
+                rebuildFallbackAnimator(isDark: isDark)
+            }
         }
         setNeedsLayout()
     }
@@ -833,6 +911,10 @@ private final class ProgressiveBlurContainerUIView: UIView {
         super.layoutSubviews()
         let h = bounds.height
         guard bounds.width > 0, h > 1 else { return }
+
+        if !usesPureBackdrop, needsFallbackRebuild, let isDark = currentIsDark {
+            rebuildFallbackAnimator(isDark: isDark)
+        }
 
         let safeEdge = max(0, h - featherHeight - coveredContentHeight)
         let coreEnd = safeEdge * safeEdgePlateauScale + coveredContentHeight * plateauContentRatio
@@ -890,7 +972,7 @@ private final class ProgressiveBlurContainerUIView: UIView {
 /// - plateau 仅锁住顶部安全区，经主标题下方 56pt 超长 Smoothstep 柔顺渐隐
 /// - 仅叠一层极克制的 `0.055`（5.5%）顶缘纯黑微阴影压边，完美托住状态栏与标题
 public struct ProgressiveTopEdgeBlurView: View {
-    @Environment(\.appGlassBlur) private var envGlassBlur
+    @ObservedObject private var glassAppearance = AppGlassAppearance.shared
 
     /// 主覆盖区底缘下方额外向下羽化的高度（pt，对齐 Wenku8 FrostedHeader.featherHeight = 56）
     public var featherHeight: CGFloat
@@ -937,7 +1019,7 @@ public struct ProgressiveTopEdgeBlurView: View {
 
     public var body: some View {
         let isDark = (colorScheme == .dark)
-        let activeBlur = min(max(blurRadiusOverride ?? envGlassBlur, 0.0), 24.0)
+        let activeBlur = min(max(blurRadiusOverride ?? glassAppearance.blurRadius, 0.0), 24.0)
         let bodyHeight = max(1, coveredContentHeight + featherHeight)
 
         Color.clear

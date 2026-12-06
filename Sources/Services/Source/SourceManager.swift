@@ -196,6 +196,7 @@ public final class AppStore: ObservableObject {
                 appGlassBlur = clamped
                 return
             }
+            AppGlassAppearance.shared.sync(blurRadius: clamped, glassOpacity: appGlassOpacity)
             save(clamped, key: Keys.appGlassBlur)
         }
     }
@@ -206,6 +207,7 @@ public final class AppStore: ObservableObject {
                 appGlassOpacity = clamped
                 return
             }
+            AppGlassAppearance.shared.sync(blurRadius: appGlassBlur, glassOpacity: clamped)
             save(clamped, key: Keys.appGlassOpacity)
         }
     }
@@ -414,6 +416,7 @@ public final class AppStore: ObservableObject {
         self.appVisualTheme = load(key: Keys.appVisualTheme) ?? .archive
         self.appGlassBlur = min(max(load(key: Keys.appGlassBlur) ?? AppStore.defaultGlassBlur, 0), 24)
         self.appGlassOpacity = min(max(load(key: Keys.appGlassOpacity) ?? AppStore.defaultGlassOpacity, 0), 1)
+        AppGlassAppearance.shared.sync(blurRadius: self.appGlassBlur, glassOpacity: self.appGlassOpacity)
         applyWindowInterfaceStyle()
         WebDAVServerStore.shared.bind(to: self)
         #if canImport(UIKit)

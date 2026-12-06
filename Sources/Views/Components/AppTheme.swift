@@ -17,6 +17,28 @@ private struct AppGlassOpacityEnvironmentKey: EnvironmentKey {
     static let defaultValue: Double = 0.87
 }
 
+/// 全局玻璃外观实时观察枢纽（确保 TabView 多标签、NavigationStack 推入页与 Sheet 弹窗均能零延迟同步模糊度与不透明度）
+@MainActor
+public final class AppGlassAppearance: ObservableObject {
+    public static let shared = AppGlassAppearance()
+
+    @Published public var blurRadius: Double = 8.0
+    @Published public var glassOpacity: Double = 0.87
+
+    private init() {}
+
+    public func sync(blurRadius: Double, glassOpacity: Double) {
+        let clampedBlur = min(max(blurRadius, 0.0), 24.0)
+        let clampedOpacity = min(max(glassOpacity, 0.0), 1.0)
+        if abs(self.blurRadius - clampedBlur) > 0.0001 {
+            self.blurRadius = clampedBlur
+        }
+        if abs(self.glassOpacity - clampedOpacity) > 0.0001 {
+            self.glassOpacity = clampedOpacity
+        }
+    }
+}
+
 public extension EnvironmentValues {
     var appVisualTheme: AppVisualTheme {
         get { self[AppVisualThemeEnvironmentKey.self] }
@@ -748,7 +770,7 @@ public struct ThemeChipBackgroundModifier: ViewModifier {
 /// 顶栏圆形功能按钮容器修饰符：展开静止态贴合纸墨微线风格，滚入内容/吸顶态转为 Wenku8_Flutter glassTint 动态透明度悬浮圆球
 public struct HeaderFloatingCircleModifier: ViewModifier {
     @Environment(\.appVisualTheme) private var visualTheme
-    @Environment(\.appGlassOpacity) private var glassOpacity
+    @ObservedObject private var glassAppearance = AppGlassAppearance.shared
     @Environment(\.colorScheme) private var colorScheme
     public let size: CGFloat
     public let isFloating: Bool
@@ -757,7 +779,7 @@ public struct HeaderFloatingCircleModifier: ViewModifier {
     public func body(content: Content) -> some View {
         let palette = AppTheme.palette(for: visualTheme)
         let isDark = (colorScheme == .dark)
-        let opacity = min(max(glassOpacity, 0.0), 1.0)
+        let opacity = min(max(glassAppearance.glassOpacity, 0.0), 1.0)
 
         let fillColor: Color = {
             if isFloating {
@@ -807,7 +829,7 @@ public struct HeaderFloatingCircleModifier: ViewModifier {
 /// 顶栏胶囊功能按钮容器修饰符：展开静止态贴合纸墨/原生风格，滚入内容/吸顶态转为 Wenku8_Flutter glassTint 动态透明度悬浮胶囊
 public struct HeaderFloatingCapsuleModifier: ViewModifier {
     @Environment(\.appVisualTheme) private var visualTheme
-    @Environment(\.appGlassOpacity) private var glassOpacity
+    @ObservedObject private var glassAppearance = AppGlassAppearance.shared
     @Environment(\.colorScheme) private var colorScheme
     public let height: CGFloat
     public let isFloating: Bool
@@ -815,7 +837,7 @@ public struct HeaderFloatingCapsuleModifier: ViewModifier {
     public func body(content: Content) -> some View {
         let palette = AppTheme.palette(for: visualTheme)
         let isDark = (colorScheme == .dark)
-        let opacity = min(max(glassOpacity, 0.0), 1.0)
+        let opacity = min(max(glassAppearance.glassOpacity, 0.0), 1.0)
 
         let fillColor: Color = {
             if isFloating {

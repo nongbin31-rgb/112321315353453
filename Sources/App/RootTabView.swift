@@ -18,18 +18,27 @@ public struct RootTabView: View {
         let palette = AppTheme.palette(for: store.appVisualTheme)
         TabView(selection: $selectedTab) {
             BookshelfView(selectedTab: $selectedTab)
+                .environment(\.appVisualTheme, store.appVisualTheme)
+                .environment(\.appGlassBlur, store.appGlassBlur)
+                .environment(\.appGlassOpacity, store.appGlassOpacity)
                 .tabItem {
                     Label("书架", systemImage: "books.vertical")
                 }
                 .tag(AppTab.bookshelf)
 
             DiscoverView()
+                .environment(\.appVisualTheme, store.appVisualTheme)
+                .environment(\.appGlassBlur, store.appGlassBlur)
+                .environment(\.appGlassOpacity, store.appGlassOpacity)
                 .tabItem {
                     Label("发现", systemImage: "safari")
                 }
                 .tag(AppTab.discover)
 
             ReadingHistoryView(selectedTab: $selectedTab)
+                .environment(\.appVisualTheme, store.appVisualTheme)
+                .environment(\.appGlassBlur, store.appGlassBlur)
+                .environment(\.appGlassOpacity, store.appGlassOpacity)
                 .tabItem {
                     Label("足迹", systemImage: "clock.arrow.circlepath")
                 }

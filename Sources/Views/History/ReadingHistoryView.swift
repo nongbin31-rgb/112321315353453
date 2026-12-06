@@ -108,7 +108,7 @@ public struct ReadingHistoryView: View {
     private var shouldLockHeaderExpanded: Bool {
         !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || isSearchFocused
-            || groupedSections.isEmpty
+            || filteredItems.isEmpty
     }
 
     public init(selectedTab: Binding<AppTab>) {
@@ -168,17 +168,18 @@ public struct ReadingHistoryView: View {
     }
 
     public var body: some View {
-        CompatNavigationContainer {
+        let sections = groupedSections
+        return CompatNavigationContainer {
             ZStack(alignment: .top) {
                 Group {
                     if store.readingHistory.isEmpty {
                         emptyHistoryView
                             .padding(.top, headerHeight)
-                    } else if groupedSections.isEmpty {
+                    } else if sections.isEmpty {
                         emptyFilteredView
                             .padding(.top, headerHeight)
                     } else {
-                        historyListView
+                        historyListView(sections: sections)
                     }
                 }
 
@@ -208,7 +209,7 @@ public struct ReadingHistoryView: View {
                 }
             }
             .overlay(alignment: .bottom) {
-                DockUnderlay(isVisible: !groupedSections.isEmpty)
+                DockUnderlay(isVisible: !sections.isEmpty)
             }
             .animation(.spring(response: 0.30, dampingFraction: 0.85), value: hudMessage)
             .onAppear {
@@ -400,75 +401,76 @@ public struct ReadingHistoryView: View {
 
     // MARK: - Grouped History List
 
-    private var historyListView: some View {
-        List {
-            Color.clear
-                .frame(height: max(1, headerHeight))
-                .listRowInsets(EdgeInsets())
-                .listRowBackground(Color.clear)
-                .compatListRowSeparatorHidden()
-                .background(
-                    ScrollViewAncestorProbe(controller: headerController)
-                )
+    private func historyListView(sections: [HistorySectionGroup]) -> some View {
+        let palette = themePalette
+        return ScrollView {
+            LazyVStack(spacing: 0) {
+                Color.clear
+                    .frame(height: max(1, headerHeight))
+                    .background(
+                        ScrollViewAncestorProbe(controller: headerController)
+                    )
 
-            ForEach(Array(groupedSections.enumerated()), id: \.element.id) { index, section in
-                Section {
+                ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
                     historySectionHeaderRow(for: section)
-                        .listRowInsets(EdgeInsets(top: index == 0 ? 6 : 16, leading: 16, bottom: 4, trailing: 16))
-                        .listRowBackground(Color.clear)
-                        .compatListRowSeparatorHidden()
-                        .allowsHitTesting(false)
+                        .padding(.top, index == 0 ? 6 : 16)
+                        .padding(.bottom, 6)
+                        .padding(.horizontal, 16)
 
-                    ForEach(section.items) { item in
-                        historyRow(for: item)
-                            .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
-                            .themeListRowSurface(visualTheme)
-                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                Button(role: .destructive) {
-                                    store.removeHistory(key: item.id)
-                                    triggerHaptic(.light)
-                                } label: {
-                                    Label("删除", systemImage: "trash")
+                    ForEach(Array(section.items.enumerated()), id: \.element.id) { itemIndex, item in
+                        VStack(spacing: 0) {
+                            historyRow(for: item)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 10)
+                                .background(palette.isArchive ? palette.surface : Color.clear)
+                                .contentShape(Rectangle())
+                                .contextMenu {
+                                    Button {
+                                        quickResume(item)
+                                    } label: {
+                                        Label("立即续读", systemImage: "play.fill")
+                                    }
+
+                                    let saved = store.isInBookshelf(item.manga)
+                                    Button {
+                                        toggleSave(item.manga)
+                                    } label: {
+                                        Label(
+                                            saved ? "移出书架" : "加入书架",
+                                            systemImage: saved ? "bookmark.slash" : "bookmark.fill"
+                                        )
+                                    }
+
+                                    Divider()
+
+                                    Button(role: .destructive) {
+                                        withAnimation(.easeInOut(duration: 0.18)) {
+                                            store.removeHistory(key: item.id)
+                                        }
+                                        triggerHaptic(.light)
+                                    } label: {
+                                        Label("删除此条足迹", systemImage: "trash")
+                                    }
                                 }
+
+                            if itemIndex < section.items.count - 1 {
+                                Rectangle()
+                                    .fill(palette.hairline.opacity(palette.isArchive ? 0.85 : 0.45))
+                                    .frame(height: 0.5)
+                                    .padding(.leading, 86)
+                            } else if palette.isArchive {
+                                Rectangle()
+                                    .fill(palette.hairline.opacity(0.75))
+                                    .frame(height: 0.5)
                             }
-                            .contextMenu {
-                                Button {
-                                    quickResume(item)
-                                } label: {
-                                    Label("立即续读", systemImage: "play.fill")
-                                }
-
-                                let saved = store.isInBookshelf(item.manga)
-                                Button {
-                                    toggleSave(item.manga)
-                                } label: {
-                                    Label(
-                                        saved ? "移出书架" : "加入书架",
-                                        systemImage: saved ? "bookmark.slash" : "bookmark.fill"
-                                    )
-                                }
-
-                                Divider()
-
-                                Button(role: .destructive) {
-                                    store.removeHistory(key: item.id)
-                                    triggerHaptic(.light)
-                                } label: {
-                                    Label("删除此条足迹", systemImage: "trash")
-                                }
-                            }
+                        }
                     }
                 }
             }
+            .padding(.bottom, AppDesignStyle.usesLiquidGlass ? 32 : 12)
         }
-        .listStyle(.plain)
-        .environment(\.defaultMinListRowHeight, 1)
-        .compatScrollContentBackgroundHidden()
         .compatScrollDismissesKeyboard()
         .compatBottomScrollEdgeHidden(true)
-        .background(
-            ScrollViewAncestorProbe(controller: headerController, searchSiblings: true)
-        )
     }
 
     private func historySectionHeaderRow(for section: HistorySectionGroup) -> some View {
@@ -572,14 +574,14 @@ public struct ReadingHistoryView: View {
             }
             .buttonStyle(.plain)
 
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Button {
                     toggleSave(manga)
                 } label: {
                     Image(systemName: saved ? "bookmark.fill" : "bookmark")
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: 13.5, weight: .semibold))
                         .foregroundColor(saved ? .orange : palette.muted)
-                        .frame(width: 32, height: 32)
+                        .frame(width: 30, height: 30)
                         .background(
                             Circle().fill(saved ? Color.orange.opacity(0.14) : palette.surfaceSubtle)
                         )
@@ -593,13 +595,13 @@ public struct ReadingHistoryView: View {
                     ZStack {
                         Circle()
                             .fill(palette.accentSoft)
-                            .frame(width: 32, height: 32)
+                            .frame(width: 30, height: 30)
                         if isLaunching {
                             ProgressView()
                                 .scaleEffect(0.7)
                         } else {
                             Image(systemName: "play.fill")
-                                .font(.system(size: 11.5, weight: .bold))
+                                .font(.system(size: 11, weight: .bold))
                                 .foregroundColor(palette.accent)
                                 .offset(x: 1)
                         }
@@ -608,6 +610,21 @@ public struct ReadingHistoryView: View {
                 .buttonStyle(.plain)
                 .disabled(isLaunching)
                 .accessibilityLabel("立即续读")
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        store.removeHistory(key: item.id)
+                    }
+                    triggerHaptic(.light)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(palette.muted.opacity(0.72))
+                        .frame(width: 24, height: 30)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("删除此条足迹")
             }
         }
     }
@@ -710,6 +727,12 @@ public struct ReadingHistoryView: View {
         return "浏览过详情"
     }
 
+    private static let fallbackDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH:mm"
+        return formatter
+    }()
+
     private func relativeTimeString(for date: Date) -> String {
         let interval = max(0, Date().timeIntervalSince(date))
         if interval < 60 { return "刚刚" }
@@ -717,9 +740,7 @@ public struct ReadingHistoryView: View {
         if interval < 86400 { return "\(Int(interval / 3600)) 小时前" }
         let days = Int(interval / 86400)
         if days < 7 { return "\(days) 天前" }
-        let formatter = DateFormatter()
-        formatter.dateFormat = "MM-dd HH:mm"
-        return formatter.string(from: date)
+        return Self.fallbackDateFormatter.string(from: date)
     }
 
     private func toggleSave(_ manga: Manga) {

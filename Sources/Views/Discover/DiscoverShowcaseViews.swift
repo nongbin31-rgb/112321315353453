@@ -1851,14 +1851,7 @@ private extension View {
                 )
                 .shadow(color: Color.black.opacity(0.18), radius: 8, y: 3)
         } else {
-            self
-                .background(
-                    Capsule().fill(palette.isArchive ? palette.surface : palette.surfaceSubtle)
-                )
-                .overlay(
-                    Capsule().strokeBorder(palette.hairline, lineWidth: 0.7)
-                )
-                .shadow(color: Color.black.opacity(0.08), radius: 6, y: 2)
+            self.headerFloatingCapsuleStyle(height: 36, isFloating: true)
         }
     }
 
@@ -1882,14 +1875,7 @@ private extension View {
                 )
                 .shadow(color: Color.black.opacity(0.18), radius: 8, y: 3)
         } else {
-            self
-                .background(
-                    Circle().fill(palette.isArchive ? palette.surface : palette.surfaceSubtle)
-                )
-                .overlay(
-                    Circle().strokeBorder(palette.hairline, lineWidth: 0.7)
-                )
-                .shadow(color: Color.black.opacity(0.08), radius: 6, y: 2)
+            self.headerFloatingCircleStyle(size: 36, isFloating: true)
         }
     }
 
