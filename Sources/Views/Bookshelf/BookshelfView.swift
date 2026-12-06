@@ -45,7 +45,16 @@ public struct BookshelfView: View {
     // 向下浏览自动收起顶栏控制器
     @StateObject private var headerController = CollapsibleHeaderController()
     @State private var headerHeight: CGFloat = 114
+    @State private var pinnedHeaderHeight: CGFloat = 52
     @FocusState private var isSearchFocused: Bool
+
+    private var isTopHeaderCollapsed: Bool {
+        headerController.isCollapsed && !headerController.forceExpanded
+    }
+
+    private var isFloatingTopHeader: Bool {
+        isTopHeaderCollapsed || headerController.isScrolledPastTop
+    }
 
     private var shouldLockHeaderExpanded: Bool {
         isEditing || isSearching || isSearchFocused || displayedBooks.isEmpty
@@ -230,19 +239,19 @@ public struct BookshelfView: View {
                             .refreshable {
                                 await checkBookshelfUpdates(forceAll: false, silent: false)
                             }
-                            .compatTopScrollEdgeSoftEffect()
                             .compatScrollIndicatorsHidden(store.bookshelfLayoutStyle == .readingTimeline)
                             .compatScrollDismissesKeyboard()
                         }
                     }
 
-                    CollapsibleTopBarOverlay(
+                    CollapsibleTwoStageTopBarOverlay(
                         controller: headerController,
-                        measuredHeight: $headerHeight
+                        expandedHeight: $headerHeight,
+                        pinnedHeight: $pinnedHeaderHeight
                     ) {
+                        bookshelfHeaderBar
+                    } tray: {
                         VStack(spacing: 0) {
-                            bookshelfHeaderBar
-
                             if !store.bookshelf.isEmpty {
                                 bookshelfSearchBar
 
@@ -255,7 +264,7 @@ public struct BookshelfView: View {
 
                     if let hudMessage {
                         bookshelfHudBanner(message: hudMessage, showsUndo: hudShowsUndo)
-                            .padding(.top, headerController.isCollapsed ? 10 : headerHeight + 6)
+                            .padding(.top, isTopHeaderCollapsed ? pinnedHeaderHeight + 6 : headerHeight + 6)
                             .transition(.move(edge: .top).combined(with: .opacity))
                     }
                 }
@@ -369,6 +378,7 @@ public struct BookshelfView: View {
                     }
             }
             .onAppear {
+                headerController.disableSystemTopEdgeEffect = true
                 headerController.forceExpanded = shouldLockHeaderExpanded
                 scheduleSilentChapterSyncIfNeeded()
             }
@@ -425,7 +435,8 @@ public struct BookshelfView: View {
                 ArchiveMastheadTitle(
                     title: "书架",
                     code: "01 / SHELF ARCHIVE",
-                    badgeText: store.bookshelf.isEmpty ? nil : "\(store.bookshelf.count)本"
+                    badgeText: store.bookshelf.isEmpty ? nil : "\(store.bookshelf.count)本",
+                    isCollapsedCompact: isTopHeaderCollapsed
                 )
 
                 Spacer(minLength: 8)
@@ -438,8 +449,7 @@ public struct BookshelfView: View {
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(palette.ink)
                             .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .themeChipBackground(isSelected: false)
+                            .headerFloatingCapsuleStyle(height: 34, isFloating: isFloatingTopHeader)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("进入批量管理")
@@ -474,18 +484,9 @@ public struct BookshelfView: View {
                 } label: {
                     ZStack(alignment: .topTrailing) {
                         Image(systemName: "plus")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: 15.5, weight: .semibold))
                             .foregroundStyle(palette.ink)
-                            .frame(width: 32, height: 32)
-                            .background(
-                                Circle()
-                                    .fill(palette.isArchive ? palette.surface : palette.surfaceSubtle)
-                            )
-                            .overlay(
-                                Circle()
-                                    .strokeBorder(palette.isArchive ? palette.hairline : Color.clear, lineWidth: 0.7)
-                            )
-                            .contentShape(Circle())
+                            .headerFloatingCircleStyle(size: 34, isFloating: isFloatingTopHeader)
 
                         if wifiTransfer.isRunning {
                             Circle()
@@ -500,7 +501,7 @@ public struct BookshelfView: View {
 
                 bookshelfOptionsMenu
 
-                HeaderSettingsButton()
+                HeaderSettingsButton(buttonSize: 34, iconSize: 15.5, isFloating: isFloatingTopHeader)
             }
         }
         .frame(minHeight: 40)
@@ -579,18 +580,13 @@ public struct BookshelfView: View {
         } label: {
             let palette = themePalette
             Image(systemName: store.bookshelfLayoutStyle.iconName)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(palette.accent)
-                .frame(width: 32, height: 32)
-                .background(
-                    Circle()
-                        .fill(palette.isArchive ? palette.surface : palette.accentSoft)
+                .font(.system(size: 15.5, weight: .semibold))
+                .foregroundStyle(isFloatingTopHeader ? palette.ink : palette.accent)
+                .headerFloatingCircleStyle(
+                    size: 34,
+                    isFloating: isFloatingTopHeader,
+                    useAccentSoftWhenIdle: true
                 )
-                .overlay(
-                    Circle()
-                        .strokeBorder(palette.isArchive ? palette.hairline : Color.clear, lineWidth: 0.7)
-                )
-                .contentShape(Circle())
         }
         .accessibilityLabel("切换书架视图与排序，当前为\(store.bookshelfLayoutStyle.displayName)")
     }

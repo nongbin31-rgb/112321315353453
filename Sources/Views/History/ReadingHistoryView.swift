@@ -94,7 +94,16 @@ public struct ReadingHistoryView: View {
     // 向下浏览自动收起顶栏控制器
     @StateObject private var headerController = CollapsibleHeaderController()
     @State private var headerHeight: CGFloat = 150
+    @State private var pinnedHeaderHeight: CGFloat = 52
     @FocusState private var isSearchFocused: Bool
+
+    private var isTopHeaderCollapsed: Bool {
+        headerController.isCollapsed && !headerController.forceExpanded
+    }
+
+    private var isFloatingTopHeader: Bool {
+        isTopHeaderCollapsed || headerController.isScrolledPastTop
+    }
 
     private var shouldLockHeaderExpanded: Bool {
         !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -173,13 +182,14 @@ public struct ReadingHistoryView: View {
                     }
                 }
 
-                CollapsibleTopBarOverlay(
+                CollapsibleTwoStageTopBarOverlay(
                     controller: headerController,
-                    measuredHeight: $headerHeight
+                    expandedHeight: $headerHeight,
+                    pinnedHeight: $pinnedHeaderHeight
                 ) {
+                    historyHeaderBar
+                } tray: {
                     VStack(spacing: 0) {
-                        historyHeaderBar
-
                         if store.pauseReadingHistory {
                             incognitoBanner
                         }
@@ -193,12 +203,13 @@ public struct ReadingHistoryView: View {
 
                 if let hudMessage {
                     historyHudBanner(message: hudMessage)
-                        .padding(.top, headerController.isCollapsed ? 10 : headerHeight + 6)
+                        .padding(.top, isTopHeaderCollapsed ? pinnedHeaderHeight + 6 : headerHeight + 6)
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
             .animation(.spring(response: 0.30, dampingFraction: 0.85), value: hudMessage)
             .onAppear {
+                headerController.disableSystemTopEdgeEffect = true
                 headerController.forceExpanded = shouldLockHeaderExpanded
             }
             .onChange(of: shouldLockHeaderExpanded) { locked in
@@ -244,7 +255,8 @@ public struct ReadingHistoryView: View {
             ArchiveMastheadTitle(
                 title: "足迹",
                 code: "03 / READING LOG",
-                badgeText: store.readingHistory.isEmpty ? nil : "\(store.readingHistory.count)条"
+                badgeText: store.readingHistory.isEmpty ? nil : "\(store.readingHistory.count)条",
+                isCollapsedCompact: isTopHeaderCollapsed
             )
 
             Spacer(minLength: 8)
@@ -265,30 +277,23 @@ public struct ReadingHistoryView: View {
                         }
                     }
                 } label: {
-                    Image(systemName: store.pauseReadingHistory ? "eye.slash.fill" : "ellipsis.circle")
-                        .font(.system(size: 16.5, weight: .semibold))
-                        .foregroundStyle(store.pauseReadingHistory ? Color.orange : palette.accent)
-                        .frame(width: 32, height: 32)
-                        .background(
-                            Circle()
-                                .fill(
-                                    store.pauseReadingHistory
-                                        ? Color.orange.opacity(0.12)
-                                        : (palette.isArchive ? palette.surface : palette.accentSoft)
-                                )
+                    let isIncognito = store.pauseReadingHistory
+                    Image(systemName: isIncognito ? "eye.slash.fill" : "ellipsis.circle")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(isIncognito ? Color.orange : (isFloatingTopHeader ? palette.ink : palette.accent))
+                        .headerFloatingCircleStyle(
+                            size: 34,
+                            isFloating: isFloatingTopHeader,
+                            useAccentSoftWhenIdle: true
                         )
                         .overlay(
                             Circle()
-                                .strokeBorder(
-                                    !store.pauseReadingHistory && palette.isArchive ? palette.hairline : Color.clear,
-                                    lineWidth: 0.7
-                                )
+                                .strokeBorder(isIncognito ? Color.orange.opacity(0.45) : Color.clear, lineWidth: 0.8)
                         )
-                        .contentShape(Circle())
                 }
                 .accessibilityLabel("足迹设置与清空")
 
-                HeaderSettingsButton()
+                HeaderSettingsButton(buttonSize: 34, iconSize: 15.5, isFloating: isFloatingTopHeader)
             }
         }
         .frame(minHeight: 40)
@@ -452,7 +457,6 @@ public struct ReadingHistoryView: View {
         }
         .listStyle(.plain)
         .environment(\.defaultMinListRowHeight, 1)
-        .compatTopScrollEdgeSoftEffect()
         .compatScrollContentBackgroundHidden()
         .compatScrollDismissesKeyboard()
         .background(

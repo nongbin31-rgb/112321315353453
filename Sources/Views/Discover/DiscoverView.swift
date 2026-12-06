@@ -34,7 +34,16 @@ public struct DiscoverView: View {
     @StateObject private var headerController = CollapsibleHeaderController()
     @StateObject private var showcaseController = DiscoverShowcaseController()
     @State private var headerHeight: CGFloat = 192
+    @State private var pinnedHeaderHeight: CGFloat = 52
     @State private var loadedStandardSourceID: String = ""
+
+    private var isTopHeaderCollapsed: Bool {
+        headerController.isCollapsed && !headerController.forceExpanded
+    }
+
+    private var isFloatingTopHeader: Bool {
+        isTopHeaderCollapsed || headerController.isScrolledPastTop
+    }
 
     private var activeSource: MangaSourceConfig? {
         store.enabledSources.first(where: { $0.id == store.selectedSourceID })
@@ -226,17 +235,17 @@ public struct DiscoverView: View {
                                     .refreshable {
                                         await reload(scrollProxy: scrollProxy)
                                     }
-                                    .compatTopScrollEdgeSoftEffect()
                                 }
                             }
 
-                            CollapsibleTopBarOverlay(
+                            CollapsibleTwoStageTopBarOverlay(
                                 controller: headerController,
-                                measuredHeight: $headerHeight
+                                expandedHeight: $headerHeight,
+                                pinnedHeight: $pinnedHeaderHeight
                             ) {
+                                discoverHeaderBar(scrollProxy: scrollProxy)
+                            } tray: {
                                 VStack(spacing: 0) {
-                                    discoverHeaderBar(scrollProxy: scrollProxy)
-
                                     discoverSearchEntryBar
 
                                     if store.enabledSources.count > 1 {
@@ -246,17 +255,21 @@ public struct DiscoverView: View {
                                     if !activeCategories.isEmpty {
                                         categoryPickerBar(scrollProxy: scrollProxy)
                                     }
-
-                                    if showNoticeBanner, let noticeMessage {
-                                        noticeBannerView(noticeMessage)
-                                    }
                                 }
+                            }
+
+                            if showNoticeBanner, let noticeMessage {
+                                noticeBannerView(noticeMessage)
+                                    .padding(.top, isTopHeaderCollapsed ? pinnedHeaderHeight + 4 : headerHeight)
                             }
                         }
                         .navigationTitle(activeSource?.name ?? "发现")
                         .navigationBarTitleDisplayMode(.inline)
                         .compatNavigationBarHidden(true)
                         .background(ArchivePageBackground())
+                        .onAppear {
+                            headerController.disableSystemTopEdgeEffect = true
+                        }
                         .onChange(of: mangas.isEmpty) { empty in
                             headerController.forceExpanded = empty
                         }
@@ -266,6 +279,7 @@ public struct DiscoverView: View {
                             scheduleReload(scrollProxy: scrollProxy)
                         }
                         .task {
+                            headerController.disableSystemTopEdgeEffect = true
                             if store.selectedSourceID.isEmpty, let first = store.enabledSources.first {
                                 store.selectedSourceID = first.id
                             }
@@ -295,23 +309,26 @@ public struct DiscoverView: View {
 
     private func discoverHeaderBar(scrollProxy: ScrollViewProxy) -> some View {
         let palette = themePalette
-        return HStack(alignment: .center, spacing: 12) {
+        return HStack(alignment: .center, spacing: 10) {
             ArchiveMastheadTitle(
                 title: activeSource?.name ?? "发现",
-                code: "02 / DISCOVERY FEED"
+                code: "02 / DISCOVERY FEED",
+                isCollapsedCompact: isTopHeaderCollapsed
             )
 
             Spacer(minLength: 8)
 
             HStack(spacing: 8) {
-                // 顶部常驻搜索按钮（滚动至页面深处时亦可随时搜索）
+                // 顶部常驻搜索按钮（升级为图 2 风格悬浮圆按钮，滚动至页面深处时亦可随时搜索）
                 NavigationLink(destination: searchDestinationView) {
                     Image(systemName: "magnifyingglass")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(palette.accent)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 6)
-                        .contentShape(Rectangle())
+                        .font(.system(size: 15.5, weight: .semibold))
+                        .foregroundStyle(isFloatingTopHeader ? palette.ink : palette.accent)
+                        .headerFloatingCircleStyle(
+                            size: 34,
+                            isFloating: isFloatingTopHeader,
+                            useAccentSoftWhenIdle: true
+                        )
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("搜索漫画")
@@ -329,9 +346,8 @@ public struct DiscoverView: View {
                             .monospacedDigit()
                     }
                     .foregroundStyle(palette.ink)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .themeChipBackground(isSelected: false)
+                    .padding(.horizontal, 10)
+                    .headerFloatingCapsuleStyle(height: 34, isFloating: isFloatingTopHeader)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("当前第 \(currentPage) 页，点击跳页")
@@ -389,22 +405,17 @@ public struct DiscoverView: View {
                     }
                 } label: {
                     Image(systemName: store.discoverLayoutStyle.iconName)
-                        .font(.system(size: 16.5, weight: .semibold))
-                        .foregroundStyle(palette.accent)
-                        .frame(width: 30, height: 30)
-                        .background(
-                            Circle()
-                                .fill(palette.isArchive ? palette.surface : palette.accentSoft)
+                        .font(.system(size: 15.5, weight: .semibold))
+                        .foregroundStyle(isFloatingTopHeader ? palette.ink : palette.accent)
+                        .headerFloatingCircleStyle(
+                            size: 34,
+                            isFloating: isFloatingTopHeader,
+                            useAccentSoftWhenIdle: true
                         )
-                        .overlay(
-                            Circle()
-                                .strokeBorder(palette.isArchive ? palette.hairline : Color.clear, lineWidth: 0.7)
-                        )
-                        .contentShape(Circle())
                 }
                 .accessibilityLabel("视图排布与分页模式，当前为\(store.discoverLayoutStyle.displayName)")
 
-                HeaderSettingsButton(buttonSize: 30, iconSize: 15.5)
+                HeaderSettingsButton(buttonSize: 34, iconSize: 15.5, isFloating: isFloatingTopHeader)
             }
             .layoutPriority(1)
         }

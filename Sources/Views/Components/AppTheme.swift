@@ -435,23 +435,36 @@ public struct ArchiveCodeLabel: View {
     }
 }
 
-/// 顶栏主标题组件（在纸墨档案模式下呈现紧凑大标题 + 底部等宽索引编号；原生模式下保持标准大标题）
+/// 顶栏主标题组件（在纸墨档案模式下呈现紧凑大标题 + 底部等宽索引编号；吸顶收起态仅保留干净大标题）
 public struct ArchiveMastheadTitle: View {
     @Environment(\.appVisualTheme) private var visualTheme
+    @Environment(\.colorScheme) private var colorScheme
     public let title: String
     public let code: String
     public var badgeText: String?
+    public var isCollapsedCompact: Bool
 
-    public init(title: String, code: String, badgeText: String? = nil) {
+    public init(
+        title: String,
+        code: String,
+        badgeText: String? = nil,
+        isCollapsedCompact: Bool = false
+    ) {
         self.title = title
         self.code = code
         self.badgeText = badgeText
+        self.isCollapsedCompact = isCollapsedCompact
     }
 
     public var body: some View {
         let palette = AppTheme.palette(for: visualTheme)
+        let isDark = (colorScheme == .dark)
+        let titleShadowColor: Color = isCollapsedCompact
+            ? (isDark ? Color.black.opacity(0.45) : Color.white.opacity(0.75))
+            : .clear
+
         if palette.isArchive {
-            VStack(alignment: .leading, spacing: 2.5) {
+            VStack(alignment: .leading, spacing: isCollapsedCompact ? 0 : 2.5) {
                 HStack(alignment: .center, spacing: 8) {
                     Text(title)
                         .kerning(-0.5)
@@ -459,8 +472,9 @@ public struct ArchiveMastheadTitle: View {
                         .foregroundColor(palette.ink)
                         .lineLimit(1)
                         .minimumScaleFactor(0.68)
+                        .shadow(color: titleShadowColor, radius: isCollapsedCompact ? 4 : 0, x: 0, y: 0)
 
-                    if let badgeText, !badgeText.isEmpty {
+                    if !isCollapsedCompact, let badgeText, !badgeText.isEmpty {
                         Text(badgeText)
                             .font(.caption.weight(.semibold))
                             .monospacedDigit()
@@ -468,20 +482,26 @@ public struct ArchiveMastheadTitle: View {
                             .padding(.horizontal, 8)
                             .padding(.vertical, 2.5)
                             .themeChipBackground(isSelected: false)
+                            .transition(.opacity.combined(with: .scale(scale: 0.92)))
                     }
                 }
 
-                ArchiveCodeLabel(code)
+                if !isCollapsedCompact {
+                    ArchiveCodeLabel(code)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
             }
+            .frame(minHeight: 40, alignment: .leading)
         } else {
             HStack(alignment: .center, spacing: 8) {
                 Text(title)
-                    .font(.largeTitle.bold())
+                    .font(isCollapsedCompact ? .system(size: 26, weight: .bold) : .largeTitle.bold())
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.65)
+                    .shadow(color: titleShadowColor, radius: isCollapsedCompact ? 4 : 0, x: 0, y: 0)
 
-                if let badgeText, !badgeText.isEmpty {
+                if !isCollapsedCompact, let badgeText, !badgeText.isEmpty {
                     Text(badgeText)
                         .font(.caption.weight(.semibold))
                         .monospacedDigit()
@@ -489,8 +509,10 @@ public struct ArchiveMastheadTitle: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
                         .themeChipBackground(isSelected: false)
+                        .transition(.opacity.combined(with: .scale(scale: 0.92)))
                 }
             }
+            .frame(minHeight: 40, alignment: .leading)
         }
     }
 }
@@ -691,6 +713,119 @@ public struct ThemeChipBackgroundModifier: ViewModifier {
     }
 }
 
+/// 顶栏圆形功能按钮容器修饰符：展开静止态贴合纸墨微线风格，滚入内容/吸顶态转为图 2 纯净悬浮圆球 + 投影
+public struct HeaderFloatingCircleModifier: ViewModifier {
+    @Environment(\.appVisualTheme) private var visualTheme
+    @Environment(\.colorScheme) private var colorScheme
+    public let size: CGFloat
+    public let isFloating: Bool
+    public let useAccentSoftWhenIdle: Bool
+
+    public func body(content: Content) -> some View {
+        let palette = AppTheme.palette(for: visualTheme)
+        let isDark = (colorScheme == .dark)
+
+        let fillColor: Color = {
+            if isFloating {
+                return isDark ? Color(white: 0.19).opacity(0.94) : Color.white.opacity(0.95)
+            }
+            if palette.isArchive {
+                return palette.surface
+            }
+            return useAccentSoftWhenIdle ? palette.accentSoft : palette.surfaceSubtle
+        }()
+
+        let borderColor: Color = {
+            if isFloating {
+                return isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.06)
+            }
+            return palette.isArchive ? palette.hairline : Color.clear
+        }()
+
+        content
+            .frame(width: size, height: size)
+            .background(
+                Circle()
+                    .fill(fillColor)
+                    .shadow(
+                        color: isFloating
+                            ? Color.black.opacity(isDark ? 0.36 : 0.11)
+                            : .clear,
+                        radius: isFloating ? 8 : 0,
+                        x: 0,
+                        y: isFloating ? 2 : 0
+                    )
+            )
+            .overlay(
+                Circle()
+                    .strokeBorder(borderColor, lineWidth: isFloating ? 0.5 : 0.7)
+            )
+            .contentShape(Circle())
+            .animation(.easeInOut(duration: 0.20), value: isFloating)
+    }
+}
+
+/// 顶栏胶囊功能按钮容器修饰符：展开静止态贴合纸墨/原生风格，滚入内容/吸顶态转为图 2 纯净悬浮胶囊 + 投影
+public struct HeaderFloatingCapsuleModifier: ViewModifier {
+    @Environment(\.appVisualTheme) private var visualTheme
+    @Environment(\.colorScheme) private var colorScheme
+    public let height: CGFloat
+    public let isFloating: Bool
+
+    public func body(content: Content) -> some View {
+        let palette = AppTheme.palette(for: visualTheme)
+        let isDark = (colorScheme == .dark)
+
+        let fillColor: Color = {
+            if isFloating {
+                return isDark ? Color(white: 0.19).opacity(0.94) : Color.white.opacity(0.95)
+            }
+            return palette.isArchive ? palette.surface : palette.surfaceSubtle
+        }()
+
+        let borderColor: Color = {
+            if isFloating {
+                return isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.06)
+            }
+            return palette.isArchive ? palette.hairline : Color.clear
+        }()
+
+        if palette.isArchive && !isFloating {
+            content
+                .frame(height: height)
+                .background(
+                    RoundedRectangle(cornerRadius: palette.chipRadius, style: .continuous)
+                        .fill(fillColor)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: palette.chipRadius, style: .continuous)
+                        .strokeBorder(borderColor, lineWidth: 0.7)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: palette.chipRadius, style: .continuous))
+        } else {
+            content
+                .frame(height: height)
+                .background(
+                    Capsule()
+                        .fill(fillColor)
+                        .shadow(
+                            color: isFloating
+                                ? Color.black.opacity(isDark ? 0.36 : 0.11)
+                                : .clear,
+                            radius: isFloating ? 8 : 0,
+                            x: 0,
+                            y: isFloating ? 2 : 0
+                        )
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(borderColor, lineWidth: isFloating ? 0.5 : 0.7)
+                )
+                .contentShape(Capsule())
+        }
+    }
+}
+
 public extension View {
     func themeCardPanel(defaultCornerRadius: CGFloat = 12) -> some View {
         modifier(ThemeCardPanelModifier(defaultCornerRadius: defaultCornerRadius))
@@ -702,6 +837,27 @@ public extension View {
 
     func themeChipBackground(isSelected: Bool, subtleSelection: Bool = false) -> some View {
         modifier(ThemeChipBackgroundModifier(isSelected: isSelected, subtleSelection: subtleSelection))
+    }
+
+    func headerFloatingCircleStyle(
+        size: CGFloat = 34,
+        isFloating: Bool = false,
+        useAccentSoftWhenIdle: Bool = false
+    ) -> some View {
+        modifier(
+            HeaderFloatingCircleModifier(
+                size: size,
+                isFloating: isFloating,
+                useAccentSoftWhenIdle: useAccentSoftWhenIdle
+            )
+        )
+    }
+
+    func headerFloatingCapsuleStyle(
+        height: CGFloat = 34,
+        isFloating: Bool = false
+    ) -> some View {
+        modifier(HeaderFloatingCapsuleModifier(height: height, isFloating: isFloating))
     }
 
     func archiveRegistrationCorners(inset: CGFloat = -3.5) -> some View {

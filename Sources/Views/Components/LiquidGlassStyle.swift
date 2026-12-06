@@ -439,10 +439,12 @@ public struct HeaderSettingsButton: View {
     @Environment(\.appVisualTheme) private var visualTheme
     public var buttonSize: CGFloat
     public var iconSize: CGFloat
+    public var isFloating: Bool
 
-    public init(buttonSize: CGFloat = 32, iconSize: CGFloat = 16) {
+    public init(buttonSize: CGFloat = 34, iconSize: CGFloat = 15.5, isFloating: Bool = false) {
         self.buttonSize = buttonSize
         self.iconSize = iconSize
+        self.isFloating = isFloating
     }
 
     public var body: some View {
@@ -453,16 +455,7 @@ public struct HeaderSettingsButton: View {
             Image(systemName: "gearshape")
                 .font(.system(size: iconSize, weight: .semibold))
                 .foregroundStyle(palette.ink)
-                .frame(width: buttonSize, height: buttonSize)
-                .background(
-                    Circle()
-                        .fill(palette.isArchive ? palette.surface : palette.surfaceSubtle)
-                )
-                .overlay(
-                    Circle()
-                        .strokeBorder(palette.isArchive ? palette.hairline : Color.clear, lineWidth: 0.7)
-                )
-                .contentShape(Circle())
+                .headerFloatingCircleStyle(size: buttonSize, isFloating: isFloating)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("打开设置")
