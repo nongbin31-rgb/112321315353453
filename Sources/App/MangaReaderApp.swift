@@ -12,6 +12,8 @@ public struct KedaOnlineReaderApp: App {
             RootTabView()
                 .environmentObject(store)
                 .environment(\.appVisualTheme, store.appVisualTheme)
+                .environment(\.appGlassBlur, store.appGlassBlur)
+                .environment(\.appGlassOpacity, store.appGlassOpacity)
                 .tint(store.appVisualTheme.isArchive ? AppTheme.palette(for: .archive).ink : .accentColor)
                 .onAppear {
                     store.applyWindowInterfaceStyle()

@@ -9,10 +9,28 @@ private struct AppVisualThemeEnvironmentKey: EnvironmentKey {
     static let defaultValue: AppVisualTheme = .archive
 }
 
+private struct AppGlassBlurEnvironmentKey: EnvironmentKey {
+    static let defaultValue: Double = 8.0
+}
+
+private struct AppGlassOpacityEnvironmentKey: EnvironmentKey {
+    static let defaultValue: Double = 0.87
+}
+
 public extension EnvironmentValues {
     var appVisualTheme: AppVisualTheme {
         get { self[AppVisualThemeEnvironmentKey.self] }
         set { self[AppVisualThemeEnvironmentKey.self] = newValue }
+    }
+
+    var appGlassBlur: Double {
+        get { self[AppGlassBlurEnvironmentKey.self] }
+        set { self[AppGlassBlurEnvironmentKey.self] = newValue }
+    }
+
+    var appGlassOpacity: Double {
+        get { self[AppGlassOpacityEnvironmentKey.self] }
+        set { self[AppGlassOpacityEnvironmentKey.self] = newValue }
     }
 }
 
@@ -54,6 +72,20 @@ public enum AppTheme {
 
     public static func palette(for theme: AppVisualTheme) -> AppThemePalette {
         AppThemePalette(theme: theme)
+    }
+
+    /// 照搬 Wenku8_Flutter ArchiveDesign.glassTint 公式：
+    /// - 浅色模式固定暖奶白 `milk (#FEFDF8)`
+    /// - 深色模式按 `opacity` 在 `darkMilk (#F6F6F6)` 与 `darkSurface (#242424)` 之间线性插值，确保高不透明度下白色图标依然醒目
+    public static func glassTintColor(for colorScheme: ColorScheme, opacity: Double) -> Color {
+        let clamped = min(max(opacity, 0.0), 1.0)
+        if colorScheme == .dark {
+            let r = (0xF6 as Double + (0x24 - 0xF6) * clamped) / 255.0
+            let g = (0xF6 as Double + (0x24 - 0xF6) * clamped) / 255.0
+            let b = (0xF6 as Double + (0x24 - 0xF6) * clamped) / 255.0
+            return Color(red: r, green: g, blue: b)
+        }
+        return Color(red: 0xFE / 255.0, green: 0xFD / 255.0, blue: 0xF8 / 255.0)
     }
 
     #if canImport(UIKit)
@@ -713,9 +745,10 @@ public struct ThemeChipBackgroundModifier: ViewModifier {
     }
 }
 
-/// 顶栏圆形功能按钮容器修饰符：展开静止态贴合纸墨微线风格，滚入内容/吸顶态转为图 2 纯净悬浮圆球 + 投影
+/// 顶栏圆形功能按钮容器修饰符：展开静止态贴合纸墨微线风格，滚入内容/吸顶态转为 Wenku8_Flutter glassTint 动态透明度悬浮圆球
 public struct HeaderFloatingCircleModifier: ViewModifier {
     @Environment(\.appVisualTheme) private var visualTheme
+    @Environment(\.appGlassOpacity) private var glassOpacity
     @Environment(\.colorScheme) private var colorScheme
     public let size: CGFloat
     public let isFloating: Bool
@@ -724,10 +757,11 @@ public struct HeaderFloatingCircleModifier: ViewModifier {
     public func body(content: Content) -> some View {
         let palette = AppTheme.palette(for: visualTheme)
         let isDark = (colorScheme == .dark)
+        let opacity = min(max(glassOpacity, 0.0), 1.0)
 
         let fillColor: Color = {
             if isFloating {
-                return isDark ? Color(white: 0.19).opacity(0.94) : Color.white.opacity(0.95)
+                return AppTheme.glassTintColor(for: colorScheme, opacity: opacity).opacity(opacity)
             }
             if palette.isArchive {
                 return palette.surface
@@ -737,10 +771,15 @@ public struct HeaderFloatingCircleModifier: ViewModifier {
 
         let borderColor: Color = {
             if isFloating {
-                return isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.06)
+                let borderScale = max(0.25, opacity)
+                return isDark
+                    ? Color.white.opacity(0.14 * borderScale)
+                    : Color.black.opacity(0.06 * borderScale)
             }
             return palette.isArchive ? palette.hairline : Color.clear
         }()
+
+        let shadowScale = max(0.15, opacity)
 
         content
             .frame(width: size, height: size)
@@ -749,7 +788,7 @@ public struct HeaderFloatingCircleModifier: ViewModifier {
                     .fill(fillColor)
                     .shadow(
                         color: isFloating
-                            ? Color.black.opacity(isDark ? 0.36 : 0.11)
+                            ? Color.black.opacity((isDark ? 0.34 : 0.11) * shadowScale)
                             : .clear,
                         radius: isFloating ? 8 : 0,
                         x: 0,
@@ -765,9 +804,10 @@ public struct HeaderFloatingCircleModifier: ViewModifier {
     }
 }
 
-/// 顶栏胶囊功能按钮容器修饰符：展开静止态贴合纸墨/原生风格，滚入内容/吸顶态转为图 2 纯净悬浮胶囊 + 投影
+/// 顶栏胶囊功能按钮容器修饰符：展开静止态贴合纸墨/原生风格，滚入内容/吸顶态转为 Wenku8_Flutter glassTint 动态透明度悬浮胶囊
 public struct HeaderFloatingCapsuleModifier: ViewModifier {
     @Environment(\.appVisualTheme) private var visualTheme
+    @Environment(\.appGlassOpacity) private var glassOpacity
     @Environment(\.colorScheme) private var colorScheme
     public let height: CGFloat
     public let isFloating: Bool
@@ -775,20 +815,26 @@ public struct HeaderFloatingCapsuleModifier: ViewModifier {
     public func body(content: Content) -> some View {
         let palette = AppTheme.palette(for: visualTheme)
         let isDark = (colorScheme == .dark)
+        let opacity = min(max(glassOpacity, 0.0), 1.0)
 
         let fillColor: Color = {
             if isFloating {
-                return isDark ? Color(white: 0.19).opacity(0.94) : Color.white.opacity(0.95)
+                return AppTheme.glassTintColor(for: colorScheme, opacity: opacity).opacity(opacity)
             }
             return palette.isArchive ? palette.surface : palette.surfaceSubtle
         }()
 
         let borderColor: Color = {
             if isFloating {
-                return isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.06)
+                let borderScale = max(0.25, opacity)
+                return isDark
+                    ? Color.white.opacity(0.14 * borderScale)
+                    : Color.black.opacity(0.06 * borderScale)
             }
             return palette.isArchive ? palette.hairline : Color.clear
         }()
+
+        let shadowScale = max(0.15, opacity)
 
         if palette.isArchive && !isFloating {
             content
@@ -810,7 +856,7 @@ public struct HeaderFloatingCapsuleModifier: ViewModifier {
                         .fill(fillColor)
                         .shadow(
                             color: isFloating
-                                ? Color.black.opacity(isDark ? 0.36 : 0.11)
+                                ? Color.black.opacity((isDark ? 0.34 : 0.11) * shadowScale)
                                 : .clear,
                             radius: isFloating ? 8 : 0,
                             x: 0,

@@ -187,6 +187,28 @@ public final class AppStore: ObservableObject {
         WebDAVServerStore.shared.bind(to: self)
         }
     }
+    public static let defaultGlassBlur: Double = 8.0
+    public static let defaultGlassOpacity: Double = 0.87
+    @Published public var appGlassBlur: Double = AppStore.defaultGlassBlur {
+        didSet {
+            let clamped = min(max(appGlassBlur, 0), 24)
+            if abs(appGlassBlur - clamped) > 0.0001 {
+                appGlassBlur = clamped
+                return
+            }
+            save(clamped, key: Keys.appGlassBlur)
+        }
+    }
+    @Published public var appGlassOpacity: Double = AppStore.defaultGlassOpacity {
+        didSet {
+            let clamped = min(max(appGlassOpacity, 0), 1)
+            if abs(appGlassOpacity - clamped) > 0.0001 {
+                appGlassOpacity = clamped
+                return
+            }
+            save(clamped, key: Keys.appGlassOpacity)
+        }
+    }
     @Published public var selectedSourceID: String = ""
 
     private enum Keys {
@@ -240,6 +262,8 @@ public final class AppStore: ObservableObject {
         static let preloadNextChapter = "keda_online_preload_next_chapter_v1"
         static let appColorScheme = "keda_online_app_color_scheme_v1"
         static let appVisualTheme = "keda_online_app_visual_theme_v1"
+        static let appGlassBlur = "keda_online_app_glass_blur_v1"
+        static let appGlassOpacity = "keda_online_app_glass_opacity_v1"
         static let builtinSourcesOrderV2 = "keda_builtin_sources_order_v2"
     }
 
@@ -388,6 +412,8 @@ public final class AppStore: ObservableObject {
         self.preloadNextChapter = load(key: Keys.preloadNextChapter) ?? true
         self.appColorScheme = load(key: Keys.appColorScheme) ?? .followSystem
         self.appVisualTheme = load(key: Keys.appVisualTheme) ?? .archive
+        self.appGlassBlur = min(max(load(key: Keys.appGlassBlur) ?? AppStore.defaultGlassBlur, 0), 24)
+        self.appGlassOpacity = min(max(load(key: Keys.appGlassOpacity) ?? AppStore.defaultGlassOpacity, 0), 1)
         applyWindowInterfaceStyle()
         WebDAVServerStore.shared.bind(to: self)
         #if canImport(UIKit)
@@ -411,6 +437,12 @@ public final class AppStore: ObservableObject {
             interfaceStyle: appColorScheme.userInterfaceStyle
         )
         #endif
+    }
+
+    /// 恢复 Wenku8 默认玻璃外观（模糊度 8 · 不透明度 87%）
+    public func resetGlassAppearanceToDefaults() {
+        appGlassBlur = Self.defaultGlassBlur
+        appGlassOpacity = Self.defaultGlassOpacity
     }
 
     public var enabledSources: [MangaSourceConfig] {

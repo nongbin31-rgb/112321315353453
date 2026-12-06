@@ -26,12 +26,16 @@ public struct SettingsView: View {
         if embeddedInNavigation {
             settingsFormContent
                 .environment(\.appVisualTheme, store.appVisualTheme)
+                .environment(\.appGlassBlur, store.appGlassBlur)
+                .environment(\.appGlassOpacity, store.appGlassOpacity)
                 .navigationBarTitleDisplayMode(.inline)
                 .compatNavigationBarHidden(false)
         } else {
             CompatNavigationContainer {
                 settingsFormContent
                     .environment(\.appVisualTheme, store.appVisualTheme)
+                    .environment(\.appGlassBlur, store.appGlassBlur)
+                    .environment(\.appGlassOpacity, store.appGlassOpacity)
             }
         }
     }
@@ -107,11 +111,14 @@ public struct SettingsView: View {
                         }
                     }
                     .pickerStyle(.segmented)
+
+                    glassAppearanceSettingsSection
+                        .padding(.vertical, 4)
                 } header: {
                     ArchiveSectionRuleHeader(title: "外观与主题", code: "00 / APPEARANCE")
                         .textCase(nil)
                 } footer: {
-                    Text("默认启用「纸墨档案」主题（暖米纸底、0.7pt 发丝细框与印前几何底纹），也可随时切换回 iOS 系统原生蓝白外观；阅读器内纸张背景仍可独立调节。")
+                    Text("默认启用「纸墨档案」主题（暖米纸底、0.7pt 发丝细框与印前几何底纹），也可随时切换回 iOS 系统原生蓝白外观；模糊度与不透明度支持全应用顶部钟罩与悬浮按钮实时联动，阅读器内纸张背景仍可独立调节。")
                 }
                 .themeListRowSurface(store.appVisualTheme)
 
@@ -647,6 +654,176 @@ public struct SettingsView: View {
     }
 
     @ViewBuilder
+    @ViewBuilder
+    private var glassAppearanceSettingsSection: some View {
+        let palette = AppTheme.palette(for: store.appVisualTheme)
+        let isDefault = abs(store.appGlassBlur - AppStore.defaultGlassBlur) < 0.05
+            && abs(store.appGlassOpacity - AppStore.defaultGlassOpacity) < 0.005
+
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("玻璃外观 · 实时预览")
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                ArchiveCodeLabel("BLUR \(Int(store.appGlassBlur.rounded())) · \(Int((store.appGlassOpacity * 100).rounded()))%")
+            }
+
+            // 模拟顶栏穿越彩色封面的实时渐进模糊与悬浮按钮不透明度预览条
+            glassLivePreviewCard(palette: palette)
+
+            VStack(spacing: 4) {
+                HStack {
+                    Text("模糊度")
+                        .font(.subheadline)
+                    Spacer()
+                    Text("\(Int(store.appGlassBlur.rounded()))")
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(palette.accent)
+                }
+                Slider(value: $store.appGlassBlur, in: 0...24, step: 1)
+                    .tint(palette.accent)
+            }
+
+            VStack(spacing: 4) {
+                HStack {
+                    Text("不透明度")
+                        .font(.subheadline)
+                    Spacer()
+                    Text("\(Int((store.appGlassOpacity * 100).rounded()))%")
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(palette.accent)
+                }
+                Slider(value: $store.appGlassOpacity, in: 0...1, step: 0.01)
+                    .tint(palette.accent)
+            }
+
+            HStack {
+                Spacer()
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        store.resetGlassAppearanceToDefaults()
+                    }
+                    #if canImport(UIKit)
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    #endif
+                } label: {
+                    Text("恢复默认（模糊 8 · 87%）")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(isDefault ? palette.muted : palette.accent)
+                }
+                .buttonStyle(.plain)
+                .disabled(isDefault)
+            }
+        }
+    }
+
+    private func glassLivePreviewCard(palette: AppThemePalette) -> some View {
+        let radius: CGFloat = palette.isArchive ? 4.5 : 10
+        return ZStack(alignment: .top) {
+            // 底层彩色封面与排版色带
+            HStack(spacing: 8) {
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [Color(red: 0.93, green: 0.42, blue: 0.38), Color(red: 0.98, green: 0.72, blue: 0.34)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .overlay(
+                        VStack(alignment: .leading, spacing: 3) {
+                            Spacer()
+                            RoundedRectangle(cornerRadius: 1.5).fill(Color.white.opacity(0.9)).frame(width: 34, height: 4)
+                            RoundedRectangle(cornerRadius: 1.5).fill(Color.white.opacity(0.65)).frame(width: 24, height: 3)
+                        }
+                        .padding(6),
+                        alignment: .bottomLeading
+                    )
+
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [Color(red: 0.26, green: 0.54, blue: 0.95), Color(red: 0.54, green: 0.38, blue: 0.92)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .overlay(
+                        VStack(alignment: .leading, spacing: 3) {
+                            Spacer()
+                            RoundedRectangle(cornerRadius: 1.5).fill(Color.white.opacity(0.9)).frame(width: 38, height: 4)
+                            RoundedRectangle(cornerRadius: 1.5).fill(Color.white.opacity(0.65)).frame(width: 22, height: 3)
+                        }
+                        .padding(6),
+                        alignment: .bottomLeading
+                    )
+
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [Color(red: 0.16, green: 0.74, blue: 0.62), Color(red: 0.32, green: 0.80, blue: 0.44)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .overlay(
+                        VStack(alignment: .leading, spacing: 3) {
+                            Spacer()
+                            RoundedRectangle(cornerRadius: 1.5).fill(Color.white.opacity(0.9)).frame(width: 30, height: 4)
+                            RoundedRectangle(cornerRadius: 1.5).fill(Color.white.opacity(0.65)).frame(width: 20, height: 3)
+                        }
+                        .padding(6),
+                        alignment: .bottomLeading
+                    )
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 14)
+            .padding(.bottom, 8)
+            .frame(height: 82)
+            .background(palette.canvas)
+
+            // 顶部实时纯高斯渐进钟罩
+            ProgressiveTopEdgeBlurView(
+                featherHeight: 34,
+                coveredContentHeight: 20,
+                plateauContentRatio: 0.55,
+                blurRadiusOverride: store.appGlassBlur,
+                ignoresTopSafeArea: false,
+                isVisible: true
+            )
+
+            // 顶栏标题 + 随动不透明度悬浮按钮示范
+            HStack(spacing: 6) {
+                Text("书架")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(palette.ink)
+                    .shadow(color: Color.black.opacity(0.10), radius: 2, y: 1)
+
+                Spacer()
+
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(palette.ink)
+                    .headerFloatingCircleStyle(size: 28, isFloating: true)
+
+                Image(systemName: "gearshape")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(palette.ink)
+                    .headerFloatingCircleStyle(size: 28, isFloating: true)
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+        }
+        .frame(height: 82)
+        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .strokeBorder(palette.hairline, lineWidth: 0.75)
+        )
+    }
+
     private func visualThemeOptionCard(_ option: AppVisualTheme) -> some View {
         let isSelected = store.appVisualTheme == option
         let activePalette = AppTheme.palette(for: store.appVisualTheme)

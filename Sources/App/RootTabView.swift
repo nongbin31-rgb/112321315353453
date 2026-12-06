@@ -36,6 +36,8 @@ public struct RootTabView: View {
                 .tag(AppTab.history)
         }
         .environment(\.appVisualTheme, store.appVisualTheme)
+        .environment(\.appGlassBlur, store.appGlassBlur)
+        .environment(\.appGlassOpacity, store.appGlassOpacity)
         .tint(palette.isArchive ? palette.ink : .accentColor)
         .overlay(alignment: .top) {
             if let message = externalImportBanner {

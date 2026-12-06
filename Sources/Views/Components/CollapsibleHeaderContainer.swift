@@ -1,5 +1,6 @@
 import SwiftUI
 #if canImport(UIKit)
+import ObjectiveC
 import UIKit
 #endif
 
@@ -477,22 +478,65 @@ public extension View {
     }
 }
 
-// MARK: - 物理级三阶渐进高斯模糊引擎（全版本 iOS 15 ~ iOS 26 通用，零依赖 iOS 26 官方模糊）
+// MARK: - Wenku8_Flutter 同款物理渐进高斯模糊引擎（CABackdropLayer 纯高斯优先，自动降级单层 Material）
 
 #if canImport(UIKit)
+private enum PureGaussianBackdropFactory {
+    private static let backdropClass: CALayer.Type? = NSClassFromString("CABackdropLayer") as? CALayer.Type
+    private static let filterClass: NSObject.Type? = NSClassFromString("CAFilter") as? NSObject.Type
+
+    static func makeBackdropLayer() -> CALayer? {
+        guard let cls = backdropClass else { return nil }
+        let layer = cls.init()
+        let setWindowServerAwareSel = NSSelectorFromString("setWindowServerAware:")
+        if layer.responds(to: setWindowServerAwareSel) {
+            layer.setValue(true, forKey: "windowServerAware")
+        }
+        return layer
+    }
+
+    static func makeGaussianFilter(radius: Double) -> NSObject? {
+        let selector = NSSelectorFromString("filterWithType:")
+        guard let cls = filterClass,
+              let method = class_getClassMethod(cls, selector) else {
+            return nil
+        }
+        typealias FilterFactory = @convention(c) (AnyClass, Selector, NSString) -> NSObject?
+        let fn = unsafeBitCast(method_getImplementation(method), to: FilterFactory.self)
+        guard let filter = fn(cls, selector, "gaussianBlur" as NSString) else {
+            return nil
+        }
+        let keys: [String] = filter.responds(to: NSSelectorFromString("inputKeys"))
+            ? ((filter.value(forKey: "inputKeys") as? [String]) ?? [])
+            : []
+        let hasRadius = keys.contains("inputRadius") || filter.responds(to: NSSelectorFromString("setInputRadius:"))
+        guard hasRadius else { return nil }
+        filter.setValue(NSNumber(value: max(0.0, radius)), forKey: "inputRadius")
+        if keys.contains("inputNormalizeEdges") || filter.responds(to: NSSelectorFromString("setInputNormalizeEdges:")) {
+            filter.setValue(true, forKey: "inputNormalizeEdges")
+        }
+        return filter
+    }
+}
+
 private struct ProgressiveBlurBackdropRepresentable: UIViewRepresentable {
     let isDark: Bool
+    let blurRadius: Double
     let featherHeight: CGFloat
     let coveredContentHeight: CGFloat
     let plateauContentRatio: CGFloat
+    let isVisible: Bool
 
     func makeUIView(context: Context) -> ProgressiveBlurContainerUIView {
         let view = ProgressiveBlurContainerUIView()
         view.configure(
             isDark: isDark,
+            blurRadius: blurRadius,
             featherHeight: featherHeight,
             coveredContentHeight: coveredContentHeight,
-            plateauContentRatio: plateauContentRatio
+            plateauContentRatio: plateauContentRatio,
+            isVisible: isVisible,
+            animated: false
         )
         return view
     }
@@ -500,67 +544,59 @@ private struct ProgressiveBlurBackdropRepresentable: UIViewRepresentable {
     func updateUIView(_ uiView: ProgressiveBlurContainerUIView, context: Context) {
         uiView.configure(
             isDark: isDark,
+            blurRadius: blurRadius,
             featherHeight: featherHeight,
             coveredContentHeight: coveredContentHeight,
-            plateauContentRatio: plateauContentRatio
+            plateauContentRatio: plateauContentRatio,
+            isVisible: isVisible,
+            animated: true
         )
     }
 
     static func dismantleUIView(_ uiView: ProgressiveBlurContainerUIView, coordinator: ()) {
-        uiView.teardownAnimators()
+        uiView.teardown()
     }
 }
 
 private final class ProgressiveBlurContainerUIView: UIView {
-    private struct BlurLayerSpec {
-        let fraction: CGFloat
-        let startRatioOffset: CGFloat
-        let endRatioOffset: CGFloat
-    }
+    // 主路径：CABackdropLayer + CAFilter("gaussianBlur")（零白色 Material 乳化遮罩）
+    private var backdropLayer: CALayer?
+    private var gaussianFilter: NSObject?
+    private var pureMaskLayer: CAGradientLayer?
+    private var usesPureBackdrop = false
 
-    // 三阶物理模糊半径递减：顶峰饱满模糊 -> 中腰柔焦过渡 -> 尾迹无痕消散，杜绝单层 Alpha 叠化产生的重影
-    private static let specs: [BlurLayerSpec] = [
-        BlurLayerSpec(fraction: 0.94, startRatioOffset: -0.10, endRatioOffset: 0.42),
-        BlurLayerSpec(fraction: 0.58, startRatioOffset: 0.02, endRatioOffset: 0.74),
-        BlurLayerSpec(fraction: 0.26, startRatioOffset: 0.14, endRatioOffset: 1.00),
-    ]
-
-    private var effectViews: [UIVisualEffectView] = []
-    private var maskLayers: [CAGradientLayer] = []
-    private var animators: [UIViewPropertyAnimator] = []
+    // 兜底降级路径：100% 公开 API 单层 UIVisualEffectView（仅当 CABackdropLayer 不可用时启用）
+    private var fallbackEffectView: UIVisualEffectView?
+    private var fallbackMaskLayer: CAGradientLayer?
+    private var fallbackAnimator: UIViewPropertyAnimator?
     private var activeObserver: NSObjectProtocol?
 
     private var currentIsDark: Bool?
-    private var featherHeight: CGFloat = 38
+    private var blurRadius: Double = 8.0
+    private var featherHeight: CGFloat = 56
     private var coveredContentHeight: CGFloat = 0
-    private var plateauContentRatio: CGFloat = 0.45
+    private var plateauContentRatio: CGFloat = 0.0
+    private var currentVisible = false
+    private var visibilityGeneration: UInt = 0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
         backgroundColor = .clear
         clipsToBounds = true
+        layer.allowsGroupOpacity = false
 
-        for _ in Self.specs {
-            let effectView = UIVisualEffectView(effect: nil)
-            effectView.isUserInteractionEnabled = false
-            effectView.backgroundColor = .clear
-            let maskLayer = CAGradientLayer()
-            maskLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
-            maskLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
-            effectView.layer.mask = maskLayer
-            addSubview(effectView)
-            effectViews.append(effectView)
-            maskLayers.append(maskLayer)
-        }
+        setupBackdropEngine()
 
         activeObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didBecomeActiveNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            guard let self, let isDark = self.currentIsDark else { return }
-            self.rebuildAnimators(isDark: isDark)
+            guard let self else { return }
+            if !self.usesPureBackdrop, let isDark = self.currentIsDark {
+                self.rebuildFallbackAnimator(isDark: isDark)
+            }
         }
     }
 
@@ -569,52 +605,173 @@ private final class ProgressiveBlurContainerUIView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    private func setupBackdropEngine() {
+        if let backdrop = PureGaussianBackdropFactory.makeBackdropLayer(),
+           let filter = PureGaussianBackdropFactory.makeGaussianFilter(radius: blurRadius) {
+            backdrop.backgroundColor = UIColor.clear.cgColor
+            backdrop.allowsGroupOpacity = false
+            let mask = CAGradientLayer()
+            mask.startPoint = CGPoint(x: 0.5, y: 0.0)
+            mask.endPoint = CGPoint(x: 0.5, y: 1.0)
+            mask.opacity = 0.0
+            backdrop.mask = mask
+            backdrop.filters = blurRadius > 0.05 ? [filter] : []
+            backdrop.isHidden = true
+            layer.addSublayer(backdrop)
+
+            self.backdropLayer = backdrop
+            self.gaussianFilter = filter
+            self.pureMaskLayer = mask
+            self.usesPureBackdrop = true
+            return
+        }
+
+        // 运行时无法加载 CABackdropLayer 时自动降级至单层系统效果
+        let effectView = UIVisualEffectView(effect: nil)
+        effectView.isUserInteractionEnabled = false
+        effectView.backgroundColor = .clear
+        effectView.alpha = 0
+        let mask = CAGradientLayer()
+        mask.startPoint = CGPoint(x: 0.5, y: 0.0)
+        mask.endPoint = CGPoint(x: 0.5, y: 1.0)
+        effectView.layer.mask = mask
+        addSubview(effectView)
+
+        self.fallbackEffectView = effectView
+        self.fallbackMaskLayer = mask
+        self.usesPureBackdrop = false
+    }
+
     func configure(
         isDark: Bool,
+        blurRadius: Double,
         featherHeight: CGFloat,
         coveredContentHeight: CGFloat,
-        plateauContentRatio: CGFloat
+        plateauContentRatio: CGFloat,
+        isVisible: Bool,
+        animated: Bool
     ) {
+        let clampedBlur = min(max(blurRadius, 0.0), 24.0)
         let styleChanged = (currentIsDark != isDark)
+        let blurChanged = abs(self.blurRadius - clampedBlur) > 0.01
         let geometryChanged = abs(self.featherHeight - featherHeight) > 0.5
             || abs(self.coveredContentHeight - coveredContentHeight) > 0.5
             || abs(self.plateauContentRatio - plateauContentRatio) > 0.01
+        let visibilityChanged = (self.currentVisible != isVisible)
 
+        self.currentIsDark = isDark
+        self.blurRadius = clampedBlur
         self.featherHeight = featherHeight
         self.coveredContentHeight = coveredContentHeight
         self.plateauContentRatio = min(max(plateauContentRatio, 0.0), 1.0)
+        self.currentVisible = isVisible
 
-        if styleChanged || animators.isEmpty {
-            currentIsDark = isDark
-            rebuildAnimators(isDark: isDark)
+        if usesPureBackdrop {
+            if blurChanged {
+                updatePureBlurRadius()
+            }
+            if visibilityChanged || !animated || blurChanged {
+                syncPureVisibility(isVisible: isVisible && clampedBlur > 0.05, animated: animated)
+            }
+        } else {
+            if styleChanged || fallbackAnimator == nil {
+                rebuildFallbackAnimator(isDark: isDark)
+            } else if blurChanged {
+                fallbackAnimator?.fractionComplete = Self.fallbackFraction(for: clampedBlur)
+            }
+            if visibilityChanged || !animated || blurChanged {
+                let targetAlpha: CGFloat = (isVisible && clampedBlur > 0.05) ? 1.0 : 0.0
+                if animated {
+                    UIView.animate(withDuration: 0.20, delay: 0, options: [.beginFromCurrentState, .curveEaseInOut]) {
+                        self.fallbackEffectView?.alpha = targetAlpha
+                    }
+                } else {
+                    fallbackEffectView?.alpha = targetAlpha
+                }
+            }
         }
+
         if styleChanged || geometryChanged {
             setNeedsLayout()
         }
     }
 
-    private func rebuildAnimators(isDark: Bool) {
-        for anim in animators {
-            anim.stopAnimation(true)
+    private func updatePureBlurRadius() {
+        guard let backdrop = backdropLayer else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if blurRadius > 0.05, let freshFilter = PureGaussianBackdropFactory.makeGaussianFilter(radius: blurRadius) {
+            gaussianFilter = freshFilter
+            backdrop.filters = [freshFilter]
+        } else {
+            backdrop.filters = []
         }
-        animators.removeAll()
-        let style: UIBlurEffect.Style = isDark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight
-        for (idx, effectView) in effectViews.enumerated() {
-            effectView.effect = nil
-            let anim = UIViewPropertyAnimator(duration: 1.0, curve: .linear) {
-                effectView.effect = UIBlurEffect(style: style)
+        CATransaction.commit()
+    }
+
+    private func syncPureVisibility(isVisible: Bool, animated: Bool) {
+        guard let backdrop = backdropLayer, let mask = pureMaskLayer else { return }
+        visibilityGeneration &+= 1
+        let token = visibilityGeneration
+        let targetOpacity: Float = isVisible ? 1.0 : 0.0
+
+        if isVisible {
+            backdrop.isHidden = false
+        }
+
+        if animated {
+            let fromOpacity = mask.presentation()?.opacity ?? mask.opacity
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            mask.opacity = targetOpacity
+            CATransaction.commit()
+
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = fromOpacity
+            fade.toValue = targetOpacity
+            fade.duration = 0.20
+            fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            mask.add(fade, forKey: "progressiveBlurFade")
+
+            if !isVisible {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
+                    guard let self, self.visibilityGeneration == token, !self.currentVisible else { return }
+                    self.backdropLayer?.isHidden = true
+                }
             }
-            anim.pausesOnCompletion = true
-            anim.fractionComplete = Self.specs[idx].fraction
-            animators.append(anim)
+        } else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            mask.removeAnimation(forKey: "progressiveBlurFade")
+            mask.opacity = targetOpacity
+            backdrop.isHidden = !isVisible
+            CATransaction.commit()
         }
     }
 
-    func teardownAnimators() {
-        for anim in animators {
-            anim.stopAnimation(true)
+    private static func fallbackFraction(for blurRadius: Double) -> CGFloat {
+        // 将 Wenku8 0~24 模糊度平滑映射到单层 Material fraction（默认 8 -> ~0.46，避免过白厚雾）
+        let normalized = min(max(blurRadius / 24.0, 0.0), 1.0)
+        return CGFloat(pow(normalized, 0.72))
+    }
+
+    private func rebuildFallbackAnimator(isDark: Bool) {
+        fallbackAnimator?.stopAnimation(true)
+        fallbackAnimator = nil
+        guard let effectView = fallbackEffectView else { return }
+        let style: UIBlurEffect.Style = isDark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight
+        effectView.effect = nil
+        let anim = UIViewPropertyAnimator(duration: 1.0, curve: .linear) {
+            effectView.effect = UIBlurEffect(style: style)
         }
-        animators.removeAll()
+        anim.pausesOnCompletion = true
+        anim.fractionComplete = Self.fallbackFraction(for: blurRadius)
+        fallbackAnimator = anim
+    }
+
+    func teardown() {
+        fallbackAnimator?.stopAnimation(true)
+        fallbackAnimator = nil
         if let observer = activeObserver {
             NotificationCenter.default.removeObserver(observer)
             activeObserver = nil
@@ -624,8 +781,8 @@ private final class ProgressiveBlurContainerUIView: UIView {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         guard window != nil else { return }
-        if let isDark = currentIsDark {
-            rebuildAnimators(isDark: isDark)
+        if !usesPureBackdrop, let isDark = currentIsDark {
+            rebuildFallbackAnimator(isDark: isDark)
         }
         setNeedsLayout()
     }
@@ -637,130 +794,155 @@ private final class ProgressiveBlurContainerUIView: UIView {
 
         let safeTop = max(0, h - featherHeight - coveredContentHeight)
         let coreEnd = safeTop + coveredContentHeight * plateauContentRatio
-        let basePlateau = min(0.92, max(0.28, coreEnd / h))
-        let tailSpan = max(0.06, 1.0 - basePlateau)
+        let plateauRatio = min(0.92, max(0.04, coreEnd / h))
+        let (colors, locations) = Self.smoothstepStops(plateau: plateauRatio)
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for idx in effectViews.indices {
-            effectViews[idx].frame = bounds
-            maskLayers[idx].frame = bounds
-
-            let spec = Self.specs[idx]
-            let startLoc = min(0.92, max(0.12, basePlateau + tailSpan * spec.startRatioOffset))
-            let endLoc = min(1.0, max(startLoc + 0.06, basePlateau + tailSpan * spec.endRatioOffset))
-            let (colors, locations) = Self.smoothstepStops(start: startLoc, end: endLoc)
-            maskLayers[idx].colors = colors
-            maskLayers[idx].locations = locations
+        if usesPureBackdrop {
+            backdropLayer?.frame = bounds
+            pureMaskLayer?.frame = bounds
+            pureMaskLayer?.colors = colors
+            pureMaskLayer?.locations = locations
+        } else {
+            fallbackEffectView?.frame = bounds
+            fallbackMaskLayer?.frame = bounds
+            fallbackMaskLayer?.colors = colors
+            fallbackMaskLayer?.locations = locations
         }
         CATransaction.commit()
     }
 
-    private static func smoothstepStops(start: CGFloat, end: CGFloat) -> ([CGColor], [NSNumber]) {
+    /// 100% 复刻 Wenku8_Flutter EasyScrollEdge._ScrollEdgeFade：
+    /// 0 -> plateau 保持满模糊 alpha=1.0；plateau -> 1.0 使用 Smoothstep (1 - x²(3 - 2x)) 平滑淡出至透明
+    private static func smoothstepStops(plateau: CGFloat) -> ([CGColor], [NSNumber]) {
         var colors: [CGColor] = [
             UIColor.black.cgColor,
             UIColor.black.cgColor,
         ]
         var locs: [NSNumber] = [
             0.0,
-            NSNumber(value: Double(start)),
+            NSNumber(value: Double(plateau)),
         ]
-        let steps = 7
+        let steps = 10
         for i in 1...steps {
-            let u = CGFloat(i) / CGFloat(steps)
-            let alpha = max(0.0, 1.0 - (u * u * (3.0 - 2.0 * u)))
-            let loc = start + (end - start) * u
+            let x = CGFloat(i) / CGFloat(steps)
+            let alpha = max(0.0, 1.0 - (x * x * (3.0 - 2.0 * x)))
+            let loc = plateau + (1.0 - plateau) * x
             colors.append(UIColor.black.withAlphaComponent(alpha).cgColor)
             locs.append(NSNumber(value: Double(loc)))
-        }
-        if end < 1.0 {
-            colors.append(UIColor.clear.cgColor)
-            locs.append(1.0)
         }
         return (colors, locs)
     }
 }
 #endif
 
-/// 在隐藏系统导航栏、列表内容向上滚入状态栏与主标题区域时，提供无硬切边的物理渐进式高斯模糊：
-/// - 弃用 iOS 26 系统官方 topEdgeEffect，跨 iOS 15 ~ iOS 26 保持 100% 一致的视觉柔焦
-/// - 3 阶物理模糊半径递减 + Smoothstep S 曲线羽化，底层漫画封面如光晕般柔滑散开
+/// 100% 照搬 Wenku8_Flutter `FrostedHeader` + `EasyScrollEdge` 顶部渐进高斯模糊：
+/// - 默认使用零白色雾化层的纯正高斯核（CABackdropLayer + gaussianBlur），彻底消除 Material 灰白糊底
+/// - plateau 仅锁住顶部安全区，经主标题下方 56pt 超长 Smoothstep 柔顺渐隐
+/// - 仅叠一层极克制的 `0.055`（5.5%）顶缘纯黑微阴影压边，完美托住状态栏与标题
 public struct ProgressiveTopEdgeBlurView: View {
-    @Environment(\.appVisualTheme) private var visualTheme
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appGlassBlur) private var envGlassBlur
 
-    /// 主覆盖区底缘下方额外向下羽化的高度（pt）
+    /// 主覆盖区底缘下方额外向下羽化的高度（pt，对齐 Wenku8 FrostedHeader.featherHeight = 56）
     public var featherHeight: CGFloat
-    /// 额外覆盖的常驻主标题高度（pt，0 表示仅覆盖安全区 + featherHeight）
+    /// 额外覆盖的常驻主标题或工具区高度（pt，0 表示仅覆盖安全区 + featherHeight）
     public var coveredContentHeight: CGFloat
-    /// 高原满模糊区覆盖 `coveredContentHeight` 的比例（0.45 适合图 2 渐进标题钟罩；1.0 适合整块面板全覆盖）
+    /// 高原满模糊区覆盖 `coveredContentHeight` 的比例（0.0 完全对齐 Wenku8 FrostedHeader；0.84 适合展开工具栏）
     public var plateauContentRatio: CGFloat
-    /// 是否显示（跟随外层动画平滑淡入淡出）
+    /// 顶缘微弱渐隐黑纱浓度（对齐 Wenku8 DockLayout.topEdgeShadeOpacity = 0.055）
+    public var shadeOpacity: Double
+    /// 是否覆盖外部预览用模糊度（nil 时实时读取全局 `appGlassBlur` 设置，默认 8）
+    public var blurRadiusOverride: Double?
+    /// 是否向上延伸覆盖系统顶部安全区（顶部导航栏默认 true；设置页内嵌预览卡片传 false）
+    public var ignoresTopSafeArea: Bool
+    /// 是否显示（内部驱动渐显渐隐，无闪屏断层）
     public var isVisible: Bool
 
+    @Environment(\.colorScheme) private var colorScheme
+
     public init(
-        featherHeight: CGFloat = 38,
+        featherHeight: CGFloat = 56,
         coveredContentHeight: CGFloat = 0,
-        plateauContentRatio: CGFloat = 0.45,
+        plateauContentRatio: CGFloat = 0.0,
+        shadeOpacity: Double = 0.055,
+        blurRadiusOverride: Double? = nil,
+        ignoresTopSafeArea: Bool = true,
         isVisible: Bool = true
     ) {
         self.featherHeight = featherHeight
         self.coveredContentHeight = coveredContentHeight
         self.plateauContentRatio = plateauContentRatio
+        self.shadeOpacity = shadeOpacity
+        self.blurRadiusOverride = blurRadiusOverride
+        self.ignoresTopSafeArea = ignoresTopSafeArea
         self.isVisible = isVisible
     }
 
     public var body: some View {
-        let palette = AppTheme.palette(for: visualTheme)
         let isDark = (colorScheme == .dark)
+        let activeBlur = min(max(blurRadiusOverride ?? envGlassBlur, 0.0), 24.0)
         let bodyHeight = max(1, coveredContentHeight + featherHeight)
 
         Color.clear
             .frame(height: bodyHeight)
             .frame(maxWidth: .infinity)
-            .background(
-                GeometryReader { geo in
-                    let totalHeight = max(1, geo.size.height)
-                    let safeTop = max(0, totalHeight - bodyHeight)
-                    let plateauRatio = min(0.92, max(0.28, (safeTop + coveredContentHeight * plateauContentRatio) / totalHeight))
+            .background(backdropGeometryView(bodyHeight: bodyHeight, activeBlur: activeBlur, isDark: isDark))
+            .allowsHitTesting(false)
+    }
 
-                    ZStack {
-                        #if canImport(UIKit)
-                        ProgressiveBlurBackdropRepresentable(
-                            isDark: isDark,
-                            featherHeight: featherHeight,
-                            coveredContentHeight: coveredContentHeight,
-                            plateauContentRatio: plateauContentRatio
-                        )
-                        #else
-                        Rectangle()
-                            .fill(Material.ultraThin)
-                            .mask(
-                                LinearGradient(
-                                    stops: Self.smoothstepMaskStops(plateau: plateauRatio, end: 1.0),
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                            )
-                        #endif
+    @ViewBuilder
+    private func backdropGeometryView(bodyHeight: CGFloat, activeBlur: Double, isDark: Bool) -> some View {
+        let reader = GeometryReader { geo in
+            let totalHeight = max(1, geo.size.height)
+            let safeTop = max(0, totalHeight - bodyHeight)
+            let plateauRatio = min(0.92, max(0.04, (safeTop + coveredContentHeight * plateauContentRatio) / totalHeight))
 
-                        // 极轻呼吸氛围薄纱：浅色模式微提亮托住黑色标题与状态栏，深色模式柔和压暗，同时绝不遮死底层绚丽色晕
+            ZStack {
+                #if canImport(UIKit)
+                ProgressiveBlurBackdropRepresentable(
+                    isDark: isDark,
+                    blurRadius: activeBlur,
+                    featherHeight: featherHeight,
+                    coveredContentHeight: coveredContentHeight,
+                    plateauContentRatio: plateauContentRatio,
+                    isVisible: isVisible
+                )
+                #else
+                Rectangle()
+                    .fill(Material.ultraThin)
+                    .mask(
                         LinearGradient(
-                            stops: Self.shadeStops(
-                                baseColor: isDark ? Color.black : (palette.isArchive ? palette.pageStart : Color.white),
-                                peakAlpha: isDark ? 0.30 : 0.20,
-                                plateau: plateauRatio
-                            ),
+                            stops: Self.smoothstepMaskStops(plateau: plateauRatio, end: 1.0),
                             startPoint: .top,
                             endPoint: .bottom
                         )
-                    }
-                    .frame(width: geo.size.width, height: geo.size.height)
+                    )
+                    .opacity(isVisible && activeBlur > 0.05 ? 1 : 0)
+                #endif
+
+                // 照搬 Wenku8_Flutter DockLayout.topEdgeShadeOpacity = 0.055（仅 5.5% 极轻暗边）
+                if shadeOpacity > 0 && activeBlur > 0.05 {
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color.black.opacity(shadeOpacity), location: 0.0),
+                            .init(color: Color.black.opacity(shadeOpacity), location: plateauRatio),
+                            .init(color: Color.clear, location: 1.0),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .opacity(isVisible ? 1 : 0)
+                    .animation(.easeInOut(duration: 0.20), value: isVisible)
                 }
-                .ignoresSafeArea(edges: .top)
-            )
-            .opacity(isVisible ? 1 : 0)
-            .allowsHitTesting(false)
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+        if ignoresTopSafeArea {
+            reader.ignoresSafeArea(edges: .top)
+        } else {
+            reader
+        }
     }
 
     private static func smoothstepMaskStops(plateau: CGFloat, end: CGFloat) -> [Gradient.Stop] {
@@ -782,27 +964,14 @@ public struct ProgressiveTopEdgeBlurView: View {
         }
         return stops
     }
-
-    private static func shadeStops(baseColor: Color, peakAlpha: Double, plateau: CGFloat) -> [Gradient.Stop] {
-        let p = min(max(plateau, 0.0), 0.92)
-        return [
-            .init(color: baseColor.opacity(peakAlpha), location: 0.0),
-            .init(color: baseColor.opacity(peakAlpha * 0.85), location: p * 0.88),
-            .init(color: baseColor.opacity(peakAlpha * 0.36), location: p + (1.0 - p) * 0.42),
-            .init(color: baseColor.opacity(0.0), location: 1.0),
-        ]
-    }
 }
 
-// MARK: - 图 2 风格两段式悬浮吸顶顶栏（保留大标题行，独立收起搜索框与筛选区）
+// MARK: - 两段式悬浮吸顶顶栏（保留大标题行，独立收起搜索框与筛选区）
 
 /// 将顶部区块拆分为「常驻主标题行」与「可收起次级工具区」：
 /// - 顶部静止态：背景完全透明，完整展示主标题 + 搜索框 + 来源/分类/分组条
-/// - 展开微滚态：整块顶栏背后呈柔和高斯模糊衬底，搜索与筛选正常可用
-/// - 吸顶收起态：仅保留大标题行与右侧悬浮按钮，隐藏搜索框与次级条，背后无缝切换为图 2 物理渐进高斯模糊钟罩
+/// - 展开微滚态 / 吸顶收起态：统一复用单一 Wenku8 通透渐进高斯钟罩，零白雾衬底与生硬分割线
 public struct CollapsibleTwoStageTopBarOverlay<Masthead: View, Tray: View>: View {
-    @Environment(\.appVisualTheme) private var visualTheme
-    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject public var controller: CollapsibleHeaderController
     @Binding public var expandedHeight: CGFloat
     @Binding public var pinnedHeight: CGFloat
@@ -827,21 +996,21 @@ public struct CollapsibleTwoStageTopBarOverlay<Masthead: View, Tray: View>: View
     }
 
     public var body: some View {
-        let palette = AppTheme.palette(for: visualTheme)
-        let isDark = (colorScheme == .dark)
         let collapsed = controller.isCollapsed && !controller.forceExpanded
-        let showExpandedPlate = controller.isScrolledPastTop && !collapsed
-        let showCollapsedProgressiveBlur = collapsed
+        let isBackdropVisible = collapsed || controller.isScrolledPastTop
+        let activeCoveredHeight = collapsed ? measuredMastheadHeight : max(measuredMastheadHeight, expandedHeight)
+        let activePlateauRatio: CGFloat = collapsed ? 0.0 : 0.84
 
         ZStack(alignment: .top) {
-            // 1. 吸顶收起态（图 2 核心效果）：覆盖安全区 + 主标题行 + 底部 28pt Smoothstep 物理渐进高斯模糊
+            // 单一 Wenku8 通透渐进高斯钟罩：吸顶与展开态无缝共享，绝无重叠采样或白雾塑料底板
             ProgressiveTopEdgeBlurView(
-                featherHeight: 28,
-                coveredContentHeight: measuredMastheadHeight,
-                isVisible: showCollapsedProgressiveBlur
+                featherHeight: 56,
+                coveredContentHeight: activeCoveredHeight,
+                plateauContentRatio: activePlateauRatio,
+                isVisible: isBackdropVisible
             )
 
-            // 2. 主标题行 + 可折叠次级工具区
+            // 主标题行 + 可折叠次级工具区
             VStack(spacing: 0) {
                 masthead()
                     .measurePinnedMastheadHeight { h in
@@ -873,34 +1042,6 @@ public struct CollapsibleTwoStageTopBarOverlay<Masthead: View, Tray: View>: View
                     .clipped()
                     .allowsHitTesting(!collapsed)
                     .zIndex(1)
-            }
-            .background(alignment: .top) {
-                // 展开态微滚衬底：同样采用全版本物理高斯模糊（禁用 iOS 26 官方模糊），柔和托住搜索框与筛选区
-                ZStack(alignment: .bottom) {
-                    ZStack {
-                        #if canImport(UIKit)
-                        ProgressiveBlurBackdropRepresentable(
-                            isDark: isDark,
-                            featherHeight: 12,
-                            coveredContentHeight: max(1, expandedHeight),
-                            plateauContentRatio: 1.0
-                        )
-                        #else
-                        Rectangle()
-                            .fill(Material.ultraThin)
-                        #endif
-
-                        (isDark ? Color.black : (palette.isArchive ? palette.pageStart : Color.white))
-                            .opacity(isDark ? 0.36 : 0.42)
-                    }
-                    .ignoresSafeArea(edges: .top)
-
-                    Rectangle()
-                        .fill(palette.hairline.opacity(0.55))
-                        .frame(height: 0.5)
-                }
-                .opacity(showExpandedPlate ? 1 : 0)
-                .allowsHitTesting(false)
             }
         }
         .onAppear {
