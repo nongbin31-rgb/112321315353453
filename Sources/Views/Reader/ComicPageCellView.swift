@@ -728,6 +728,7 @@ struct ComicPageSlotContentView: View {
                         originalImage: orig,
                         enhancedImage: processed.image,
                         engineLabel: config.model.displayName,
+                        scaleFactor: config.outputScaleFactor,
                         onSingleTap: onSingleTap
                     )
                 } else {
@@ -832,9 +833,14 @@ struct ComicPageSlotContentView: View {
                 asyncAmbientBlurImage = blurred
             }
         }
-        .onChange(of: slot.displayImage) { newImg in
-            if let newImg {
-                onImageLoaded?(newImg)
+        .onAppear {
+            if let orig = slot.originalImage {
+                onImageLoaded?(orig)
+            }
+        }
+        .onChange(of: slot.originalImage) { newOrig in
+            if let newOrig {
+                onImageLoaded?(newOrig)
             }
         }
     }

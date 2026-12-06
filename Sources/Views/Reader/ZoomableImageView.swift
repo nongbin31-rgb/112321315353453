@@ -589,6 +589,75 @@ private extension UIImage {
     }
 }
 
+/// 统一的分屏对比分割线与磨砂玻璃圆形拖拽手柄（供阅读器对比模式与超分预览共同复用）
+public struct SplitCompareDividerOverlay: View {
+    public let dividerX: CGFloat
+    public let containerHeight: CGFloat
+    public var isDragging: Bool = false
+
+    public init(dividerX: CGFloat, containerHeight: CGFloat, isDragging: Bool = false) {
+        self.dividerX = dividerX
+        self.containerHeight = containerHeight
+        self.isDragging = isDragging
+    }
+
+    public var body: some View {
+        ZStack {
+            Rectangle()
+                .fill(Color.white)
+                .frame(width: isDragging ? 2.5 : 2, height: containerHeight)
+                .shadow(color: .black.opacity(0.6), radius: 2)
+                .position(x: dividerX, y: containerHeight / 2)
+
+            Circle()
+                .fill(.ultraThinMaterial)
+                .overlay(
+                    Image(systemName: "arrow.left.and.right")
+                        .font(.caption.bold())
+                        .foregroundStyle(.white)
+                )
+                .overlay(
+                    Circle().stroke(Color.white, lineWidth: isDragging ? 2 : 1.5)
+                )
+                .frame(width: 36, height: 36)
+                .scaleEffect(isDragging ? 1.12 : 1.0)
+                .animation(.easeOut(duration: 0.14), value: isDragging)
+                .position(x: dividerX, y: containerHeight / 2)
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// 统一的分屏对比左右角标行（原图 1x vs 引擎与真实倍率 Nx）
+public struct SplitCompareBadgesRow: View {
+    public let engineLabel: String
+    public let scaleFactor: Int
+
+    public init(engineLabel: String, scaleFactor: Int = 2) {
+        self.engineLabel = engineLabel
+        self.scaleFactor = max(1, scaleFactor)
+    }
+
+    public var body: some View {
+        HStack {
+            Text("原图 1x")
+                .font(.caption2.bold())
+                .foregroundStyle(.white)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(.black.opacity(0.65), in: Capsule())
+            Spacer()
+            Text("\(engineLabel) \(scaleFactor)x")
+                .font(.caption2.bold())
+                .foregroundStyle(.white)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Color.accentColor.opacity(0.85), in: Capsule())
+        }
+        .allowsHitTesting(false)
+    }
+}
+
 /// 原图 vs 超分 实时分屏拖动对比视图（支持未放大全屏拖线、放大后热区拖线 + 画面自由平移 + 双击缩放复位）
 public struct SplitCompareView: View {
     private enum DragMode {
@@ -599,6 +668,7 @@ public struct SplitCompareView: View {
     let originalImage: UIImage
     let enhancedImage: UIImage
     let engineLabel: String
+    let scaleFactor: Int
     var onSingleTap: (() -> Void)? = nil
     var onExitCompare: (() -> Void)? = nil
 
@@ -615,12 +685,14 @@ public struct SplitCompareView: View {
         originalImage: UIImage,
         enhancedImage: UIImage,
         engineLabel: String,
+        scaleFactor: Int = 2,
         onSingleTap: (() -> Void)? = nil,
         onExitCompare: (() -> Void)? = nil
     ) {
         self.originalImage = originalImage
         self.enhancedImage = enhancedImage
         self.engineLabel = engineLabel
+        self.scaleFactor = max(1, scaleFactor)
         self.onSingleTap = onSingleTap
         self.onExitCompare = onExitCompare
     }
@@ -679,28 +751,11 @@ public struct SplitCompareView: View {
                     )
 
                 // 分割线与手柄
-                Rectangle()
-                    .fill(Color.white)
-                    .frame(width: isDraggingDivider ? 2.5 : 2, height: height)
-                    .shadow(color: .black.opacity(0.6), radius: 2)
-                    .position(x: dividerX, y: height / 2)
-                    .allowsHitTesting(false)
-
-                Circle()
-                    .fill(.ultraThinMaterial)
-                    .overlay(
-                        Image(systemName: "arrow.left.and.right")
-                            .font(.caption.bold())
-                            .foregroundStyle(.white)
-                    )
-                    .overlay(
-                        Circle().stroke(Color.white, lineWidth: isDraggingDivider ? 2 : 1.5)
-                    )
-                    .frame(width: 36, height: 36)
-                    .scaleEffect(isDraggingDivider ? 1.12 : 1.0)
-                    .animation(.easeOut(duration: 0.14), value: isDraggingDivider)
-                    .position(x: dividerX, y: height / 2)
-                    .allowsHitTesting(false)
+                SplitCompareDividerOverlay(
+                    dividerX: dividerX,
+                    containerHeight: height,
+                    isDragging: isDraggingDivider
+                )
 
                 // 左右角标与常驻退出按钮
                 VStack {
@@ -729,21 +784,10 @@ public struct SplitCompareView: View {
                     }
 
                     Spacer()
-                    HStack {
-                        Text("原图 1x")
-                            .font(.caption2.bold())
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(.black.opacity(0.65), in: Capsule())
-                        Spacer()
-                        Text("\(engineLabel) 2x")
-                            .font(.caption2.bold())
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Color.accentColor.opacity(0.85), in: Capsule())
-                    }
+                    SplitCompareBadgesRow(
+                        engineLabel: engineLabel,
+                        scaleFactor: scaleFactor
+                    )
                     .padding(.horizontal, 16)
                     .padding(.bottom, 96)
                 }

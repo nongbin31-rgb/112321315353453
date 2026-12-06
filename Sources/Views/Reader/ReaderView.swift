@@ -1502,8 +1502,10 @@ public struct ReaderView: View {
         }
         .attachAppleTranslationBridge()
         .fullScreenCover(isPresented: $showConfigPreviewSheet) {
+            let currentKey = pages.indices.contains(currentPageIndex) ? pages[currentPageIndex].imageURL : nil
             ReaderImageUpscalerConfigView(
-                imageForPreview: resolveCurrentImageForPreview()
+                imageForPreview: resolveCurrentImageForPreview(),
+                pageKey: currentKey
             )
             .environmentObject(store)
         }
@@ -3162,19 +3164,19 @@ public struct ReaderView: View {
         }
     }
 
-    /// 解析用于超分高级预览的图片（多层兜底保障，绝不返回无效空图）
+    /// 解析用于超分高级预览的图片（最高优先读取当前页原始缓存原图，避免已超分/预热邻居图污染，确保对比基准 100% 真实）
     private func resolveCurrentImageForPreview() -> UIImage {
+        if pages.indices.contains(currentPageIndex) {
+            let page = pages[currentPageIndex]
+            if let cached = OnlineImageLoader.shared.cachedImage(for: page.imageURL), cached.size.width > 0 {
+                return cached
+            }
+        }
         if let holderImg = previewImageHolder.image, holderImg.size.width > 0 {
             return holderImg
         }
         if let captured = capturedPreviewImage, captured.size.width > 0 {
             return captured
-        }
-        if pages.indices.contains(currentPageIndex) {
-            let page = pages[currentPageIndex]
-            if let cached = OnlineImageLoader.shared.cachedImage(for: page.imageURL) {
-                return cached
-            }
         }
         if let sample = ReaderTextureCache.shared.previewSampleImage() {
             return sample

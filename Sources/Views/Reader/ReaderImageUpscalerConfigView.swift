@@ -10,6 +10,8 @@ public struct ReaderImageUpscalerConfigView: View {
 
     /// 用于实时预览的原始参考图像
     public let imageForPreview: UIImage
+    /// 当前页面缓存键（与阅读器主流水线共享缓存，避免预览重复计算）
+    public let pageKey: String?
 
     // MARK: - 内部状态（完全对齐原版字段）
 
@@ -18,6 +20,9 @@ public struct ReaderImageUpscalerConfigView: View {
     @State private var previewTask: Task<Void, Never>? = nil
     @State private var previewGeneration: UInt64 = 0
     @State private var isConfigPanelHided: Bool = false
+    @State private var isCompareMode: Bool = true
+    @State private var compareToastMessage: String? = nil
+    @State private var compareToastTask: Task<Void, Never>? = nil
     @State private var upscaledImage: UIImage? = nil
     @State private var upscaleError: String? = nil
     @State private var performanceResult: String? = nil
@@ -60,8 +65,9 @@ public struct ReaderImageUpscalerConfigView: View {
         return imageForPreview
     }
 
-    public init(imageForPreview: UIImage) {
+    public init(imageForPreview: UIImage, pageKey: String? = nil) {
         self.imageForPreview = imageForPreview
+        self.pageKey = pageKey
     }
 
     private func clampedPreviewOffset(
@@ -89,35 +95,18 @@ public struct ReaderImageUpscalerConfigView: View {
             ZStack {
                 Color.black.ignoresSafeArea()
 
-                // 1. 核心画面区：支持未放大全屏滑线、放大后热区滑线 + 单指平移画面 + 双击缩放复位
+                // 1. 核心画面区：支持对比开关（开启时与阅读器 SplitCompareView 完全同步，关闭时完整预览超分成品）
                 GeometryReader { geo in
                     let width = max(geo.size.width, 1)
                     let height = max(geo.size.height, 1)
-                    let dividerX = max(16, min(width - 16, width * revealPercent))
+                    let dividerX = max(24, min(width - 24, width * revealPercent))
                     let effectiveOffset = clampedPreviewOffset(panOffset, scale: zoomScale, containerSize: geo.size)
                     let isDraggingDivider = (activeDragMode == .divider)
+                    let showingSplitCompare = isCompareMode && upscaledImage != nil
 
                     ZStack {
-                        // 底层：原图
-                        if activeImage.size.width > 0 {
-                            Image(uiImage: activeImage)
-                                .resizable()
-                                .scaledToFit()
-                                .scaleEffect(zoomScale)
-                                .offset(effectiveOffset)
-                                .frame(width: width, height: height)
-                                .clipped()
-                        } else {
-                            VStack(spacing: 12) {
-                                ProgressView().tint(.white)
-                                Text("正在准备页面图像...")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.white.opacity(0.8))
-                            }
-                        }
-
-                        // 顶层：超分后图像（根据 dividerX 裁剪右侧对比区域，与原图共享缩放与偏移）
-                        if let upscaled = upscaledImage {
+                        if let upscaled = upscaledImage, isCompareMode {
+                            // 右侧底层：超分后图像（与阅读器 SplitCompareView 层序完全一致）
                             Image(uiImage: upscaled)
                                 .resizable()
                                 .scaledToFit()
@@ -125,14 +114,49 @@ public struct ReaderImageUpscalerConfigView: View {
                                 .offset(effectiveOffset)
                                 .frame(width: width, height: height)
                                 .clipped()
-                                .clipShape(SplitRevealShape(splitX: dividerX))
 
-                            // 分屏分割线与拖动手柄（独立于图片缩放层，始终贴合视口坐标）
-                            SplitDividerView(
-                                xPos: dividerX,
+                            // 左侧裁剪层：原始图像
+                            if activeImage.size.width > 0 {
+                                Image(uiImage: activeImage)
+                                    .resizable()
+                                    .scaledToFit()
+                                    .scaleEffect(zoomScale)
+                                    .offset(effectiveOffset)
+                                    .frame(width: width, height: height)
+                                    .clipped()
+                                    .mask(
+                                        HStack(spacing: 0) {
+                                            Rectangle().frame(width: dividerX)
+                                            Spacer(minLength: 0)
+                                        }
+                                    )
+                            }
+
+                            // 共享分屏分割线与磨砂拖拽手柄
+                            SplitCompareDividerOverlay(
+                                dividerX: dividerX,
                                 containerHeight: height,
                                 isDragging: isDraggingDivider
                             )
+                        } else {
+                            // 关闭对比（或尚未超分完成）：保留同一缩放平移坐标完整呈现画面
+                            let displayImg = upscaledImage ?? activeImage
+                            if displayImg.size.width > 0 {
+                                Image(uiImage: displayImg)
+                                    .resizable()
+                                    .scaledToFit()
+                                    .scaleEffect(zoomScale)
+                                    .offset(effectiveOffset)
+                                    .frame(width: width, height: height)
+                                    .clipped()
+                            } else {
+                                VStack(spacing: 12) {
+                                    ProgressView().tint(.white)
+                                    Text("正在准备页面图像...")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.white.opacity(0.8))
+                                }
+                            }
                         }
 
                         // 正在推理中的 HUD 遮罩
@@ -179,16 +203,15 @@ public struct ReaderImageUpscalerConfigView: View {
                             .onChanged { val in
                                 guard !isPinching else { return }
                                 if activeDragMode == nil {
-                                    let hasDivider = (upscaledImage != nil)
                                     let startX = val.startLocation.x
                                     let startY = val.startLocation.y
                                     let handleDistance = hypot(startX - dividerX, startY - height / 2)
-                                    let hitDivider = hasDivider && (abs(startX - dividerX) <= 30 || handleDistance <= 40)
+                                    let hitDivider = showingSplitCompare && (abs(startX - dividerX) <= 30 || handleDistance <= 40)
 
                                     if zoomScale > 1.01 && !hitDivider {
                                         activeDragMode = .pan
                                         lastPanOffset = effectiveOffset
-                                    } else if hasDivider {
+                                    } else if showingSplitCompare {
                                         activeDragMode = .divider
                                         dragStartDividerX = dividerX
                                         if hitDivider {
@@ -200,7 +223,7 @@ public struct ReaderImageUpscalerConfigView: View {
                                 switch activeDragMode {
                                 case .divider:
                                     let newX = dragStartDividerX + val.translation.width
-                                    revealPercent = max(0.02, min(0.98, newX / width))
+                                    revealPercent = max(0.05, min(0.95, newX / width))
                                 case .pan:
                                     let proposed = CGSize(
                                         width: lastPanOffset.width + val.translation.width,
@@ -256,10 +279,23 @@ public struct ReaderImageUpscalerConfigView: View {
                     )
                 }
 
-                // 2. 顶部/底部悬浮提示与配置面板
+                // 2. 顶部/底部悬浮提示、对比角标与配置面板
                 VStack(spacing: 0) {
-                    // 性能耗时 / 报错浮层（支持多行完整展示，避免底层报错被截断）
-                    if let perf = performanceResult, !isConfigPanelHided {
+                    // 操作反馈提示或性能耗时 / 报错浮层（有错误或未出对比图时即使隐藏控制面板也保留显示）
+                    if let toast = compareToastMessage {
+                        HStack(spacing: 6) {
+                            Image(systemName: "rectangle.split.2x1")
+                                .foregroundColor(.white.opacity(0.95))
+                            Text(toast)
+                                .font(.caption.weight(.medium))
+                        }
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Color.black.opacity(0.82), in: Capsule())
+                        .padding(.top, 12)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                    } else if let perf = performanceResult, (!isConfigPanelHided || upscaleError != nil) {
                         HStack(alignment: .top, spacing: 6) {
                             Image(systemName: upscaleError == nil ? "timer" : "exclamationmark.triangle.fill")
                                 .foregroundColor(upscaleError == nil ? .white.opacity(0.9) : .orange)
@@ -279,6 +315,17 @@ public struct ReaderImageUpscalerConfigView: View {
                     }
 
                     Spacer()
+
+                    // 与阅读器完全一致的左右对比角标（原图 1x vs 引擎 Nx）
+                    if isCompareMode && upscaledImage != nil {
+                        SplitCompareBadgesRow(
+                            engineLabel: store.upscalerConfig.model.displayName,
+                            scaleFactor: store.upscalerConfig.outputScaleFactor
+                        )
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, isConfigPanelHided ? 24 : 10)
+                        .transition(.opacity)
+                    }
 
                     // 底部控制面板（对齐原版 ReaderImageUpscalerConfigView）
                     if !isConfigPanelHided {
@@ -304,14 +351,26 @@ public struct ReaderImageUpscalerConfigView: View {
                         .font(.headline)
                         .foregroundColor(.white)
                 }
-
-                ToolbarItem(placement: .navigationBarTrailing) {
+            }
+            .compatSplitTrailingToolbar(
+                first: {
+                    let isCompareActive = isCompareMode && upscaledImage != nil
+                    Button {
+                        togglePreviewCompareMode()
+                    } label: {
+                        Image(systemName: "rectangle.split.2x1")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(isCompareActive ? Color.accentColor : Color.white)
+                    }
+                    .accessibilityLabel(isCompareActive ? "退出原图对比" : "原图对比")
+                },
+                second: {
                     Button("完成") {
                         dismiss()
                     }
                     .foregroundColor(.white)
                 }
-            }
+            )
             .compatToolbarBackgroundDark()
             .sheet(isPresented: $showingUpscalerFAQ) {
                 upscalerFAQSheet
@@ -344,6 +403,8 @@ public struct ReaderImageUpscalerConfigView: View {
             .onDisappear {
                 previewTask?.cancel()
                 previewTask = nil
+                compareToastTask?.cancel()
+                compareToastTask = nil
             }
         }
     }
@@ -777,7 +838,43 @@ public struct ReaderImageUpscalerConfigView: View {
         }
     }
 
-    // MARK: - 执行单次超分并更新状态
+    // MARK: - 对比按钮交互 & 执行单次超分并更新状态
+
+    private func togglePreviewCompareMode() {
+        if isEnhancing {
+            showCompareNotice("超分渲染中，完成后即可对比")
+            return
+        }
+        if upscaledImage != nil {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                isCompareMode.toggle()
+            }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            showCompareNotice(isCompareMode ? "已开启分屏原图对比" : "已切换全屏超分成品预览")
+            return
+        }
+        if let err = upscaleError {
+            showCompareNotice(err)
+            return
+        }
+        isCompareMode = true
+        triggerPreviewEnhance()
+    }
+
+    private func showCompareNotice(_ text: String) {
+        compareToastTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.18)) {
+            compareToastMessage = text
+        }
+        compareToastTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.2)) {
+                compareToastMessage = nil
+            }
+            compareToastTask = nil
+        }
+    }
 
     private func triggerPreviewEnhance() {
         previewTask?.cancel()
@@ -794,8 +891,43 @@ public struct ReaderImageUpscalerConfigView: View {
             await MainActor.run {
                 guard self.previewGeneration == generation else { return }
                 self.isEnhancing = false
+                self.upscaledImage = nil
                 self.upscaleError = "当前页面图片尚未加载完成，请稍候再试"
                 self.performanceResult = "超分等待中: 正在加载原图"
+            }
+            return
+        }
+
+        let origDim = Self.pixelDimensions(of: target)
+        let config = store.upscalerConfig
+        let requestedScale = config.outputScaleFactor
+
+        // 1. 与阅读器主流水线保持一致：高清原图跳过检测
+        if config.smartSkipMinWidth > 0 && requestedScale > 1 && origDim.width >= config.smartSkipMinWidth {
+            await MainActor.run {
+                guard self.previewGeneration == generation else { return }
+                self.isEnhancing = false
+                self.enhanceProgressText = ""
+                self.upscaledImage = nil
+                self.upscaleError = "原图宽度 \(origDim.width)px 已达高清阈值（≥ \(config.smartSkipMinWidth)px），已跳过超分"
+                self.performanceResult = self.upscaleError
+            }
+            return
+        }
+
+        // 2. 与阅读器主流水线保持一致：命中共享 L1 内存缓存直接 0ms 返回（确保与阅读器像素一致且零重复运算）
+        let resolvedPageKey = pageKey ?? "preview://\(origDim.width)x\(origDim.height)"
+        if let cached = PageUpscalerPipeline.shared.cachedImage(pageKey: resolvedPageKey, config: config) {
+            let outDim = Self.pixelDimensions(of: cached)
+            let ratioVal = Double(max(outDim.width, outDim.height)) / Double(max(1, max(origDim.width, origDim.height)))
+            let ratioText = String(format: "%.2gx", ratioVal)
+            await MainActor.run {
+                guard self.previewGeneration == generation else { return }
+                self.upscaledImage = cached
+                self.isEnhancing = false
+                self.enhanceProgressText = ""
+                self.upscaleError = nil
+                self.performanceResult = "\(origDim.width)×\(origDim.height) → \(outDim.width)×\(outDim.height) (\(ratioText)) · 命中阅读器缓存"
             }
             return
         }
@@ -809,14 +941,23 @@ public struct ReaderImageUpscalerConfigView: View {
 
         let start = CFAbsoluteTimeGetCurrent()
         do {
+            let workingOverhead = config.model == .remotePC ? 24 * 1024 * 1024 : 96 * 1024 * 1024
+            _ = try UpscalerRuntimeGuard.shared.validateMemoryAndDimensions(
+                width: origDim.width,
+                height: origDim.height,
+                scale: max(1, requestedScale),
+                bypassSizeLimit: config.bypassSizeLimit,
+                workingOverheadBytes: workingOverhead
+            )
+
             let result: UIImage
             var remoteNotice: String? = nil
-            switch store.upscalerConfig.model {
+            switch config.model {
             case .anime4k:
                 result = try await Anime4kService.shared.enhance(
                     image: target,
-                    config: store.upscalerConfig.anime4k,
-                    bypassSizeLimit: store.upscalerConfig.bypassSizeLimit,
+                    config: config.anime4k,
+                    bypassSizeLimit: config.bypassSizeLimit,
                     progress: { pct in
                         DispatchQueue.main.async {
                             guard self.previewGeneration == generation else { return }
@@ -827,8 +968,8 @@ public struct ReaderImageUpscalerConfigView: View {
             case .anime4kCoreML:
                 result = try await Anime4kCoreMLService.shared.enhance(
                     image: target,
-                    model: store.upscalerConfig.anime4kCoreML,
-                    bypassSizeLimit: store.upscalerConfig.bypassSizeLimit,
+                    model: config.anime4kCoreML,
+                    bypassSizeLimit: config.bypassSizeLimit,
                     progress: { pct in
                         DispatchQueue.main.async {
                             guard self.previewGeneration == generation else { return }
@@ -839,8 +980,8 @@ public struct ReaderImageUpscalerConfigView: View {
             case .waifu2x:
                 result = try await Waifu2xService.shared.enhance(
                     image: target,
-                    model: store.upscalerConfig.waifu2x,
-                    bypassSizeLimit: store.upscalerConfig.bypassSizeLimit,
+                    model: config.waifu2x,
+                    bypassSizeLimit: config.bypassSizeLimit,
                     progress: { pct in
                         DispatchQueue.main.async {
                             guard self.previewGeneration == generation else { return }
@@ -851,8 +992,8 @@ public struct ReaderImageUpscalerConfigView: View {
             case .flagshipCoreML:
                 result = try await UniversalCoreMLUpscalerService.shared.enhance(
                     image: target,
-                    modelID: store.upscalerConfig.flagshipModelID,
-                    bypassSizeLimit: store.upscalerConfig.bypassSizeLimit,
+                    modelID: config.flagshipModelID,
+                    bypassSizeLimit: config.bypassSizeLimit,
                     progress: { pct in
                         DispatchQueue.main.async {
                             guard self.previewGeneration == generation else { return }
@@ -863,8 +1004,8 @@ public struct ReaderImageUpscalerConfigView: View {
             case .remotePC:
                 let remoteOut = try await RemotePCUpscalerService.shared.enhance(
                     image: target,
-                    pageKey: "preview://\(Int(target.size.width))x\(Int(target.size.height))",
-                    config: store.upscalerConfig,
+                    pageKey: resolvedPageKey,
+                    config: config,
                     priority: 0,
                     progress: { pct in
                         DispatchQueue.main.async {
@@ -879,7 +1020,6 @@ public struct ReaderImageUpscalerConfigView: View {
 
             guard !Task.isCancelled else { return }
             let elapsed = CFAbsoluteTimeGetCurrent() - start
-            let origDim = Self.pixelDimensions(of: target)
             let outDim = Self.pixelDimensions(of: result)
             let ratioVal = Double(max(outDim.width, outDim.height)) / Double(max(1, max(origDim.width, origDim.height)))
             let ratioText = String(format: "%.2gx", ratioVal)
@@ -903,6 +1043,7 @@ public struct ReaderImageUpscalerConfigView: View {
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard self.previewGeneration == generation else { return }
+                self.upscaledImage = nil
                 self.isEnhancing = false
                 self.enhanceProgressText = ""
                 self.upscaleError = error.localizedDescription
@@ -1045,58 +1186,5 @@ public struct ReaderImageUpscalerConfigView: View {
                 }
             }
         }
-    }
-}
-
-// MARK: - 分屏滑动对比辅助形状与手柄组件
-
-private struct SplitRevealShape: Shape {
-    var splitX: CGFloat
-
-    var animatableData: CGFloat {
-        get { splitX }
-        set { splitX = newValue }
-    }
-
-    func path(in rect: CGRect) -> Path {
-        var p = Path()
-        let clampedX = max(0, min(rect.width, splitX))
-        p.addRect(CGRect(x: clampedX, y: 0, width: rect.width - clampedX, height: rect.height))
-        return p
-    }
-}
-
-private struct SplitDividerView: View {
-    let xPos: CGFloat
-    let containerHeight: CGFloat
-    var isDragging: Bool = false
-
-    var body: some View {
-        ZStack {
-            // 垂直分割白线
-            Rectangle()
-                .fill(Color.white)
-                .frame(width: isDragging ? 2.5 : 2, height: containerHeight)
-                .shadow(color: .black.opacity(0.6), radius: 2)
-
-            // 圆形拖拽手柄
-            Circle()
-                .fill(Color.white)
-                .frame(width: 34, height: 34)
-                .shadow(color: .black.opacity(0.4), radius: 4)
-                .overlay(
-                    HStack(spacing: 2) {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 10, weight: .bold))
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 10, weight: .bold))
-                    }
-                    .foregroundColor(.black)
-                )
-                .scaleEffect(isDragging ? 1.12 : 1.0)
-                .animation(.easeOut(duration: 0.14), value: isDragging)
-        }
-        .position(x: xPos, y: containerHeight / 2)
-        .allowsHitTesting(false)
     }
 }
