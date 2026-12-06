@@ -329,108 +329,110 @@ public struct DiscoverView: View {
 
             Spacer(minLength: 8)
 
-            HStack(spacing: 8) {
-                // 顶部常驻搜索按钮（升级为图 2 风格悬浮圆按钮，滚动至页面深处时亦可随时搜索）
-                NavigationLink(destination: searchDestinationView) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 15.5, weight: .semibold))
-                        .foregroundStyle(isFloatingTopHeader ? palette.ink : palette.accent)
-                        .headerFloatingCircleStyle(
-                            size: 34,
-                            isFloating: isFloatingTopHeader,
-                            useAccentSoftWhenIdle: true
-                        )
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("搜索漫画")
-
-                // 顶部快速跳页胶囊
-                Button {
-                    jumpTargetPageInput = "\(currentPage)"
-                    showingJumpSheet = true
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: "number.square")
-                            .font(.callout)
-                        Text("P.\(currentPage)")
-                            .font(.caption.weight(.bold))
-                            .monospacedDigit()
+            CompatGlassEffectContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    // 顶部常驻搜索按钮（升级为图 2 风格悬浮圆按钮，滚动至页面深处时亦可随时搜索）
+                    NavigationLink(destination: searchDestinationView) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 15.5, weight: .semibold))
+                            .foregroundStyle(isFloatingTopHeader ? palette.ink : palette.accent)
+                            .headerFloatingCircleStyle(
+                                size: 34,
+                                isFloating: isFloatingTopHeader,
+                                useAccentSoftWhenIdle: true
+                            )
                     }
-                    .foregroundStyle(palette.ink)
-                    .padding(.horizontal, 10)
-                    .headerFloatingCapsuleStyle(height: 34, isFloating: isFloatingTopHeader)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("当前第 \(currentPage) 页，点击跳页")
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("搜索漫画")
 
-                // 视图排布与分页模式切换菜单
-                Menu {
-                    Section("视图排布") {
-                        ForEach(DiscoverLayoutStyle.allCases) { style in
-                            Button {
-                                guard store.discoverLayoutStyle != style else { return }
-                                withAnimation(.easeInOut(duration: 0.22)) {
-                                    store.discoverLayoutStyle = style
-                                }
-                                triggerHaptic()
-                                if style != .immersiveShowcase {
-                                    showNotice("已切换：\(style.displayName)")
-                                } else {
-                                    dismissNotice(animated: false)
-                                }
-                            } label: {
-                                Label {
-                                    Text(style.displayName)
-                                } icon: {
-                                    Image(systemName: store.discoverLayoutStyle == style ? "checkmark" : style.iconName)
-                                }
-                            }
+                    // 顶部快速跳页胶囊
+                    Button {
+                        jumpTargetPageInput = "\(currentPage)"
+                        showingJumpSheet = true
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "number.square")
+                                .font(.callout)
+                            Text("P.\(currentPage)")
+                                .font(.caption.weight(.bold))
+                                .monospacedDigit()
                         }
+                        .foregroundStyle(palette.ink)
+                        .padding(.horizontal, 10)
+                        .headerFloatingCapsuleStyle(height: 34, isFloating: isFloatingTopHeader)
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("当前第 \(currentPage) 页，点击跳页")
 
-                    Section("浏览与分页模式") {
-                        ForEach(DiscoverPaginationMode.allCases) { mode in
-                            Button {
-                                store.discoverPaginationMode = mode
-                            } label: {
-                                HStack {
-                                    Text(mode.displayName)
-                                    if store.discoverPaginationMode == mode {
-                                        Image(systemName: "checkmark")
+                    // 视图排布与分页模式切换菜单
+                    Menu {
+                        Section("视图排布") {
+                            ForEach(DiscoverLayoutStyle.allCases) { style in
+                                Button {
+                                    guard store.discoverLayoutStyle != style else { return }
+                                    withAnimation(.easeInOut(duration: 0.22)) {
+                                        store.discoverLayoutStyle = style
+                                    }
+                                    triggerHaptic()
+                                    if style != .immersiveShowcase {
+                                        showNotice("已切换：\(style.displayName)")
+                                    } else {
+                                        dismissNotice(animated: false)
+                                    }
+                                } label: {
+                                    Label {
+                                        Text(style.displayName)
+                                    } icon: {
+                                        Image(systemName: store.discoverLayoutStyle == style ? "checkmark" : style.iconName)
                                     }
                                 }
                             }
                         }
-                    }
 
-                    Section("快速分页跳转") {
-                        Button {
-                            scheduleReload(scrollProxy: scrollProxy)
-                        } label: {
-                            Label("跳转到第 1 页", systemImage: "arrow.up.to.line")
+                        Section("浏览与分页模式") {
+                            ForEach(DiscoverPaginationMode.allCases) { mode in
+                                Button {
+                                    store.discoverPaginationMode = mode
+                                } label: {
+                                    HStack {
+                                        Text(mode.displayName)
+                                        if store.discoverPaginationMode == mode {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        .disabled(currentPage == 1)
 
-                        Button {
-                            jumpTargetPageInput = "\(currentPage)"
-                            showingJumpSheet = true
-                        } label: {
-                            Label("跳转到指定页...", systemImage: "arrow.triangle.turn.up.right.diamond")
+                        Section("快速分页跳转") {
+                            Button {
+                                scheduleReload(scrollProxy: scrollProxy)
+                            } label: {
+                                Label("跳转到第 1 页", systemImage: "arrow.up.to.line")
+                            }
+                            .disabled(currentPage == 1)
+
+                            Button {
+                                jumpTargetPageInput = "\(currentPage)"
+                                showingJumpSheet = true
+                            } label: {
+                                Label("跳转到指定页...", systemImage: "arrow.triangle.turn.up.right.diamond")
+                            }
                         }
+                    } label: {
+                        Image(systemName: store.discoverLayoutStyle.iconName)
+                            .font(.system(size: 15.5, weight: .semibold))
+                            .foregroundStyle(isFloatingTopHeader ? palette.ink : palette.accent)
+                            .headerFloatingCircleStyle(
+                                size: 34,
+                                isFloating: isFloatingTopHeader,
+                                useAccentSoftWhenIdle: true
+                            )
                     }
-                } label: {
-                    Image(systemName: store.discoverLayoutStyle.iconName)
-                        .font(.system(size: 15.5, weight: .semibold))
-                        .foregroundStyle(isFloatingTopHeader ? palette.ink : palette.accent)
-                        .headerFloatingCircleStyle(
-                            size: 34,
-                            isFloating: isFloatingTopHeader,
-                            useAccentSoftWhenIdle: true
-                        )
+                    .accessibilityLabel("视图排布与分页模式，当前为\(store.discoverLayoutStyle.displayName)")
+
+                    HeaderSettingsButton(buttonSize: 34, iconSize: 15.5, isFloating: isFloatingTopHeader)
                 }
-                .accessibilityLabel("视图排布与分页模式，当前为\(store.discoverLayoutStyle.displayName)")
-
-                HeaderSettingsButton(buttonSize: 34, iconSize: 15.5, isFloating: isFloatingTopHeader)
             }
             .layoutPriority(1)
         }

@@ -688,6 +688,11 @@ public struct SettingsView: View {
                 HStack {
                     Text("不透明度")
                         .font(.subheadline)
+                    if AppDesignStyle.usesLiquidGlass {
+                        Text("（旧版 / 降级时生效）")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
                     Spacer()
                     Text("\(Int((store.appGlassOpacity * 100).rounded()))%")
                         .font(.subheadline.weight(.semibold))
@@ -793,24 +798,27 @@ public struct SettingsView: View {
                 isVisible: true
             )
 
-            // 顶栏标题 + 随动不透明度悬浮按钮示范
+            // 顶栏标题 + 随动悬浮按钮示范
             HStack(spacing: 6) {
                 Text("书架")
                     .font(.system(size: 17, weight: .bold))
                     .foregroundStyle(palette.ink)
-                    .shadow(color: Color.black.opacity(0.10), radius: 2, y: 1)
 
                 Spacer()
 
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(palette.ink)
-                    .headerFloatingCircleStyle(size: 28, isFloating: true)
+                CompatGlassEffectContainer(spacing: 6) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(palette.ink)
+                            .headerFloatingCircleStyle(size: 28, isFloating: true)
 
-                Image(systemName: "gearshape")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(palette.ink)
-                    .headerFloatingCircleStyle(size: 28, isFloating: true)
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(palette.ink)
+                            .headerFloatingCircleStyle(size: 28, isFloating: true)
+                    }
+                }
             }
             .padding(.horizontal, 12)
             .padding(.top, 10)

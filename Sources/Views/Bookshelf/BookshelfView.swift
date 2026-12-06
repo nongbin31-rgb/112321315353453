@@ -446,67 +446,71 @@ public struct BookshelfView: View {
 
                 Spacer(minLength: 8)
 
-                if !store.bookshelf.isEmpty {
-                    Button {
-                        enterEditMode()
-                    } label: {
-                        Text("选择")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(palette.ink)
-                            .padding(.horizontal, 12)
-                            .headerFloatingCapsuleStyle(height: 34, isFloating: isFloatingTopHeader)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("进入批量管理")
-                }
-
-                Menu {
-                    Button {
-                        showingWifiTransferSheet = true
-                    } label: {
-                        Label(
-                            wifiTransfer.isRunning ? "WiFi 局域网传书（运行中）" : "WiFi 局域网传书",
-                            systemImage: "wifi"
-                        )
-                    }
-
-                    Button {
-                        showingWebDAVSheet = true
-                    } label: {
-                        Label(
-                            webdavStore.servers.isEmpty
-                                ? "连接 WebDAV 服务器 (CHFS / NAS)"
-                                : "浏览 WebDAV 服务器 (\(webdavStore.servers.count))",
-                            systemImage: "externaldrive.connected.to.line.below"
-                        )
-                    }
-
-                    Button {
-                        showingLocalFileImporter = true
-                    } label: {
-                        Label("从「文件」导入 (CBZ / ZIP / PDF / EPUB)", systemImage: "doc.badge.plus")
-                    }
-                } label: {
-                    ZStack(alignment: .topTrailing) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 15.5, weight: .semibold))
-                            .foregroundStyle(palette.ink)
-                            .headerFloatingCircleStyle(size: 34, isFloating: isFloatingTopHeader)
-
-                        if wifiTransfer.isRunning {
-                            Circle()
-                                .fill(Color.green)
-                                .frame(width: 8, height: 8)
-                                .overlay(Circle().stroke(palette.canvas, lineWidth: 1.5))
-                                .offset(x: 1, y: -1)
+                CompatGlassEffectContainer(spacing: 8) {
+                    HStack(spacing: 8) {
+                        if !store.bookshelf.isEmpty {
+                            Button {
+                                enterEditMode()
+                            } label: {
+                                Text("选择")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(palette.ink)
+                                    .padding(.horizontal, 12)
+                                    .headerFloatingCapsuleStyle(height: 34, isFloating: isFloatingTopHeader)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("进入批量管理")
                         }
+
+                        Menu {
+                            Button {
+                                showingWifiTransferSheet = true
+                            } label: {
+                                Label(
+                                    wifiTransfer.isRunning ? "WiFi 局域网传书（运行中）" : "WiFi 局域网传书",
+                                    systemImage: "wifi"
+                                )
+                            }
+
+                            Button {
+                                showingWebDAVSheet = true
+                            } label: {
+                                Label(
+                                    webdavStore.servers.isEmpty
+                                        ? "连接 WebDAV 服务器 (CHFS / NAS)"
+                                        : "浏览 WebDAV 服务器 (\(webdavStore.servers.count))",
+                                    systemImage: "externaldrive.connected.to.line.below"
+                                )
+                            }
+
+                            Button {
+                                showingLocalFileImporter = true
+                            } label: {
+                                Label("从「文件」导入 (CBZ / ZIP / PDF / EPUB)", systemImage: "doc.badge.plus")
+                            }
+                        } label: {
+                            ZStack(alignment: .topTrailing) {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 15.5, weight: .semibold))
+                                    .foregroundStyle(palette.ink)
+                                    .headerFloatingCircleStyle(size: 34, isFloating: isFloatingTopHeader)
+
+                                if wifiTransfer.isRunning {
+                                    Circle()
+                                        .fill(Color.green)
+                                        .frame(width: 8, height: 8)
+                                        .overlay(Circle().stroke(palette.canvas, lineWidth: 1.5))
+                                        .offset(x: 1, y: -1)
+                                }
+                            }
+                        }
+                        .accessibilityLabel("导入本地漫画或局域网传书")
+
+                        bookshelfOptionsMenu
+
+                        HeaderSettingsButton(buttonSize: 34, iconSize: 15.5, isFloating: isFloatingTopHeader)
                     }
                 }
-                .accessibilityLabel("导入本地漫画或局域网传书")
-
-                bookshelfOptionsMenu
-
-                HeaderSettingsButton(buttonSize: 34, iconSize: 15.5, isFloating: isFloatingTopHeader)
             }
         }
         .frame(minHeight: 40)

@@ -1134,15 +1134,17 @@ public struct DockUnderlay: View {
     }
 
     public var body: some View {
-        ProgressiveTopEdgeBlurView(
-            featherHeight: featherAboveSafeArea,
-            coveredContentHeight: 0,
-            plateauContentRatio: 0.0,
-            safeEdgePlateauScale: safeAreaPlateauFraction,
-            shadeOpacity: shadeOpacity,
-            fromBottom: true,
-            isVisible: isVisible
-        )
+        if AppDesignStyle.usesLiquidGlass {
+            ProgressiveTopEdgeBlurView(
+                featherHeight: featherAboveSafeArea,
+                coveredContentHeight: 0,
+                plateauContentRatio: 0.0,
+                safeEdgePlateauScale: safeAreaPlateauFraction,
+                shadeOpacity: shadeOpacity,
+                fromBottom: true,
+                isVisible: isVisible
+            )
+        }
     }
 }
 

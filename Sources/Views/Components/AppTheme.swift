@@ -492,7 +492,6 @@ public struct ArchiveCodeLabel: View {
 /// 顶栏主标题组件（在纸墨档案模式下呈现紧凑大标题 + 底部等宽索引编号；吸顶收起态仅保留干净大标题）
 public struct ArchiveMastheadTitle: View {
     @Environment(\.appVisualTheme) private var visualTheme
-    @Environment(\.colorScheme) private var colorScheme
     public let title: String
     public let code: String
     public var badgeText: String?
@@ -512,10 +511,6 @@ public struct ArchiveMastheadTitle: View {
 
     public var body: some View {
         let palette = AppTheme.palette(for: visualTheme)
-        let isDark = (colorScheme == .dark)
-        let titleShadowColor: Color = isCollapsedCompact
-            ? (isDark ? Color.black.opacity(0.45) : Color.white.opacity(0.75))
-            : .clear
 
         if palette.isArchive {
             VStack(alignment: .leading, spacing: isCollapsedCompact ? 0 : 2.5) {
@@ -526,7 +521,6 @@ public struct ArchiveMastheadTitle: View {
                         .foregroundColor(palette.ink)
                         .lineLimit(1)
                         .minimumScaleFactor(0.68)
-                        .shadow(color: titleShadowColor, radius: isCollapsedCompact ? 4 : 0, x: 0, y: 0)
 
                     if !isCollapsedCompact, let badgeText, !badgeText.isEmpty {
                         Text(badgeText)
@@ -553,7 +547,6 @@ public struct ArchiveMastheadTitle: View {
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.65)
-                    .shadow(color: titleShadowColor, radius: isCollapsedCompact ? 4 : 0, x: 0, y: 0)
 
                 if !isCollapsedCompact, let badgeText, !badgeText.isEmpty {
                     Text(badgeText)
@@ -767,7 +760,7 @@ public struct ThemeChipBackgroundModifier: ViewModifier {
     }
 }
 
-/// 顶栏圆形功能按钮容器修饰符：展开静止态贴合纸墨微线风格，滚入内容/吸顶态转为 Wenku8_Flutter glassTint 动态透明度悬浮圆球
+/// 顶栏圆形功能按钮容器修饰符：展开静止态贴合纸墨微线风格，滚入内容/吸顶态在 iOS 26 上转为纯正原生液态玻璃，旧系统保持 Wenku8 glassTint 降级
 public struct HeaderFloatingCircleModifier: ViewModifier {
     @Environment(\.appVisualTheme) private var visualTheme
     @ObservedObject private var glassAppearance = AppGlassAppearance.shared
@@ -778,103 +771,43 @@ public struct HeaderFloatingCircleModifier: ViewModifier {
 
     public func body(content: Content) -> some View {
         let palette = AppTheme.palette(for: visualTheme)
-        let isDark = (colorScheme == .dark)
-        let opacity = min(max(glassAppearance.glassOpacity, 0.0), 1.0)
 
-        let fillColor: Color = {
-            if isFloating {
-                return AppTheme.glassTintColor(for: colorScheme, opacity: opacity).opacity(opacity)
-            }
-            if palette.isArchive {
-                return palette.surface
-            }
-            return useAccentSoftWhenIdle ? palette.accentSoft : palette.surfaceSubtle
-        }()
-
-        let borderColor: Color = {
-            if isFloating {
-                let borderScale = max(0.25, opacity)
-                return isDark
-                    ? Color.white.opacity(0.14 * borderScale)
-                    : Color.black.opacity(0.06 * borderScale)
-            }
-            return palette.isArchive ? palette.hairline : Color.clear
-        }()
-
-        let shadowScale = max(0.15, opacity)
-
-        content
-            .frame(width: size, height: size)
-            .background(
-                Circle()
-                    .fill(fillColor)
-                    .shadow(
-                        color: isFloating
-                            ? Color.black.opacity((isDark ? 0.34 : 0.11) * shadowScale)
-                            : .clear,
-                        radius: isFloating ? 8 : 0,
-                        x: 0,
-                        y: isFloating ? 2 : 0
-                    )
-            )
-            .overlay(
-                Circle()
-                    .strokeBorder(borderColor, lineWidth: isFloating ? 0.5 : 0.7)
-            )
-            .contentShape(Circle())
-            .animation(.easeInOut(duration: 0.20), value: isFloating)
-    }
-}
-
-/// 顶栏胶囊功能按钮容器修饰符：展开静止态贴合纸墨/原生风格，滚入内容/吸顶态转为 Wenku8_Flutter glassTint 动态透明度悬浮胶囊
-public struct HeaderFloatingCapsuleModifier: ViewModifier {
-    @Environment(\.appVisualTheme) private var visualTheme
-    @ObservedObject private var glassAppearance = AppGlassAppearance.shared
-    @Environment(\.colorScheme) private var colorScheme
-    public let height: CGFloat
-    public let isFloating: Bool
-
-    public func body(content: Content) -> some View {
-        let palette = AppTheme.palette(for: visualTheme)
-        let isDark = (colorScheme == .dark)
-        let opacity = min(max(glassAppearance.glassOpacity, 0.0), 1.0)
-
-        let fillColor: Color = {
-            if isFloating {
-                return AppTheme.glassTintColor(for: colorScheme, opacity: opacity).opacity(opacity)
-            }
-            return palette.isArchive ? palette.surface : palette.surfaceSubtle
-        }()
-
-        let borderColor: Color = {
-            if isFloating {
-                let borderScale = max(0.25, opacity)
-                return isDark
-                    ? Color.white.opacity(0.14 * borderScale)
-                    : Color.black.opacity(0.06 * borderScale)
-            }
-            return palette.isArchive ? palette.hairline : Color.clear
-        }()
-
-        let shadowScale = max(0.15, opacity)
-
-        if palette.isArchive && !isFloating {
+        if isFloating && AppDesignStyle.usesLiquidGlass {
             content
-                .frame(height: height)
-                .background(
-                    RoundedRectangle(cornerRadius: palette.chipRadius, style: .continuous)
-                        .fill(fillColor)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: palette.chipRadius, style: .continuous)
-                        .strokeBorder(borderColor, lineWidth: 0.7)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: palette.chipRadius, style: .continuous))
+                .frame(width: size, height: size)
+                .liquidGlassCircle(interactive: true)
+                .contentShape(Circle())
+                .animation(.easeInOut(duration: 0.20), value: isFloating)
         } else {
+            let isDark = (colorScheme == .dark)
+            let opacity = min(max(glassAppearance.glassOpacity, 0.0), 1.0)
+
+            let fillColor: Color = {
+                if isFloating {
+                    return AppTheme.glassTintColor(for: colorScheme, opacity: opacity).opacity(opacity)
+                }
+                if palette.isArchive {
+                    return palette.surface
+                }
+                return useAccentSoftWhenIdle ? palette.accentSoft : palette.surfaceSubtle
+            }()
+
+            let borderColor: Color = {
+                if isFloating {
+                    let borderScale = max(0.25, opacity)
+                    return isDark
+                        ? Color.white.opacity(0.14 * borderScale)
+                        : Color.black.opacity(0.06 * borderScale)
+                }
+                return palette.isArchive ? palette.hairline : Color.clear
+            }()
+
+            let shadowScale = max(0.15, opacity)
+
             content
-                .frame(height: height)
+                .frame(width: size, height: size)
                 .background(
-                    Capsule()
+                    Circle()
                         .fill(fillColor)
                         .shadow(
                             color: isFloating
@@ -886,10 +819,90 @@ public struct HeaderFloatingCapsuleModifier: ViewModifier {
                         )
                 )
                 .overlay(
-                    Capsule()
+                    Circle()
                         .strokeBorder(borderColor, lineWidth: isFloating ? 0.5 : 0.7)
                 )
+                .contentShape(Circle())
+                .animation(.easeInOut(duration: 0.20), value: isFloating)
+        }
+    }
+}
+
+/// 顶栏胶囊功能按钮容器修饰符：展开静止态贴合纸墨/原生风格，滚入内容/吸顶态在 iOS 26 上转为纯正原生液态玻璃，旧系统保持 Wenku8 glassTint 降级
+public struct HeaderFloatingCapsuleModifier: ViewModifier {
+    @Environment(\.appVisualTheme) private var visualTheme
+    @ObservedObject private var glassAppearance = AppGlassAppearance.shared
+    @Environment(\.colorScheme) private var colorScheme
+    public let height: CGFloat
+    public let isFloating: Bool
+
+    public func body(content: Content) -> some View {
+        let palette = AppTheme.palette(for: visualTheme)
+
+        if isFloating && AppDesignStyle.usesLiquidGlass {
+            content
+                .frame(height: height)
+                .liquidGlassCapsule(interactive: true)
                 .contentShape(Capsule())
+                .animation(.easeInOut(duration: 0.20), value: isFloating)
+        } else {
+            let isDark = (colorScheme == .dark)
+            let opacity = min(max(glassAppearance.glassOpacity, 0.0), 1.0)
+
+            let fillColor: Color = {
+                if isFloating {
+                    return AppTheme.glassTintColor(for: colorScheme, opacity: opacity).opacity(opacity)
+                }
+                return palette.isArchive ? palette.surface : palette.surfaceSubtle
+            }()
+
+            let borderColor: Color = {
+                if isFloating {
+                    let borderScale = max(0.25, opacity)
+                    return isDark
+                        ? Color.white.opacity(0.14 * borderScale)
+                        : Color.black.opacity(0.06 * borderScale)
+                }
+                return palette.isArchive ? palette.hairline : Color.clear
+            }()
+
+            let shadowScale = max(0.15, opacity)
+
+            if palette.isArchive && !isFloating {
+                content
+                    .frame(height: height)
+                    .background(
+                        RoundedRectangle(cornerRadius: palette.chipRadius, style: .continuous)
+                            .fill(fillColor)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: palette.chipRadius, style: .continuous)
+                            .strokeBorder(borderColor, lineWidth: 0.7)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: palette.chipRadius, style: .continuous))
+                    .animation(.easeInOut(duration: 0.20), value: isFloating)
+            } else {
+                content
+                    .frame(height: height)
+                    .background(
+                        Capsule()
+                            .fill(fillColor)
+                            .shadow(
+                                color: isFloating
+                                    ? Color.black.opacity((isDark ? 0.34 : 0.11) * shadowScale)
+                                    : .clear,
+                                radius: isFloating ? 8 : 0,
+                                x: 0,
+                                y: isFloating ? 2 : 0
+                            )
+                    )
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(borderColor, lineWidth: isFloating ? 0.5 : 0.7)
+                    )
+                    .contentShape(Capsule())
+                    .animation(.easeInOut(duration: 0.20), value: isFloating)
+            }
         }
     }
 }

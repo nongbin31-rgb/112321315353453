@@ -268,39 +268,41 @@ public struct ReadingHistoryView: View {
 
             Spacer(minLength: 8)
 
-            HStack(spacing: 8) {
-                Menu {
-                    Toggle(isOn: $store.pauseReadingHistory) {
-                        Label("暂停记录足迹（无痕）", systemImage: "eye.slash")
-                    }
-
-                    if !store.readingHistory.isEmpty {
-                        Divider()
-
-                        Button(role: .destructive) {
-                            showingClearAlert = true
-                        } label: {
-                            Label("清空全部足迹", systemImage: "trash")
+            CompatGlassEffectContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    Menu {
+                        Toggle(isOn: $store.pauseReadingHistory) {
+                            Label("暂停记录足迹（无痕）", systemImage: "eye.slash")
                         }
-                    }
-                } label: {
-                    let isIncognito = store.pauseReadingHistory
-                    Image(systemName: isIncognito ? "eye.slash.fill" : "ellipsis.circle")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(isIncognito ? Color.orange : (isFloatingTopHeader ? palette.ink : palette.accent))
-                        .headerFloatingCircleStyle(
-                            size: 34,
-                            isFloating: isFloatingTopHeader,
-                            useAccentSoftWhenIdle: true
-                        )
-                        .overlay(
-                            Circle()
-                                .strokeBorder(isIncognito ? Color.orange.opacity(0.45) : Color.clear, lineWidth: 0.8)
-                        )
-                }
-                .accessibilityLabel("足迹设置与清空")
 
-                HeaderSettingsButton(buttonSize: 34, iconSize: 15.5, isFloating: isFloatingTopHeader)
+                        if !store.readingHistory.isEmpty {
+                            Divider()
+
+                            Button(role: .destructive) {
+                                showingClearAlert = true
+                            } label: {
+                                Label("清空全部足迹", systemImage: "trash")
+                            }
+                        }
+                    } label: {
+                        let isIncognito = store.pauseReadingHistory
+                        Image(systemName: isIncognito ? "eye.slash.fill" : "ellipsis.circle")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(isIncognito ? Color.orange : (isFloatingTopHeader ? palette.ink : palette.accent))
+                            .headerFloatingCircleStyle(
+                                size: 34,
+                                isFloating: isFloatingTopHeader,
+                                useAccentSoftWhenIdle: true
+                            )
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(isIncognito ? Color.orange.opacity(0.45) : Color.clear, lineWidth: 0.8)
+                            )
+                    }
+                    .accessibilityLabel("足迹设置与清空")
+
+                    HeaderSettingsButton(buttonSize: 34, iconSize: 15.5, isFloating: isFloatingTopHeader)
+                }
             }
         }
         .frame(minHeight: 40)
