@@ -207,9 +207,13 @@ public struct ReadingHistoryView: View {
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
+            .overlay(alignment: .bottom) {
+                DockUnderlay(isVisible: !groupedSections.isEmpty)
+            }
             .animation(.spring(response: 0.30, dampingFraction: 0.85), value: hudMessage)
             .onAppear {
                 headerController.disableSystemTopEdgeEffect = true
+                headerController.disableSystemBottomEdgeEffect = true
                 headerController.forceExpanded = shouldLockHeaderExpanded
             }
             .onChange(of: shouldLockHeaderExpanded) { locked in
@@ -461,6 +465,7 @@ public struct ReadingHistoryView: View {
         .environment(\.defaultMinListRowHeight, 1)
         .compatScrollContentBackgroundHidden()
         .compatScrollDismissesKeyboard()
+        .compatBottomScrollEdgeHidden(true)
         .background(
             ScrollViewAncestorProbe(controller: headerController, searchSiblings: true)
         )

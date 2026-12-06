@@ -325,6 +325,20 @@ public extension View {
         #endif
     }
 
+    /// 隐藏 iOS 26 原生底部滚动边缘模糊（改由 Wenku8 同款纯高斯 DockUnderlay 接管）；iOS 15~18 透传
+    @ViewBuilder
+    func compatBottomScrollEdgeHidden(_ hidden: Bool = true) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *), AppDesignStyle.usesLiquidGlass {
+            self.scrollEdgeEffectHidden(hidden, for: .bottom)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
+
     /// 跨版本将右上角两枚按钮拆分为独立玻璃气泡（iOS 26 通过 ToolbarSpacer(.fixed) 物理分隔，iOS 15 零歧义编译）
     @ViewBuilder
     func compatSplitTrailingToolbar<First: View, Second: View>(

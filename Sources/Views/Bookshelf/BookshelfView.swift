@@ -236,6 +236,7 @@ public struct BookshelfView: View {
                                 )
                                 .padding(.bottom, AppDesignStyle.usesLiquidGlass ? (isEditing ? 88 : 28) : (isEditing ? 78 : 8))
                             }
+                            .compatBottomScrollEdgeHidden(true)
                             .refreshable {
                                 await checkBookshelfUpdates(forceAll: false, silent: false)
                             }
@@ -269,6 +270,9 @@ public struct BookshelfView: View {
                     }
                 }
                 .animation(.spring(response: 0.32, dampingFraction: 0.84), value: hudMessage)
+
+                // Wenku8 同款底部纯高斯渐进柔焦垫层（位于滚动内容之上、悬浮 TabBar 之下）
+                DockUnderlay(isVisible: !isEditing && !sortedBooks.isEmpty)
 
                 // 底部悬浮毛玻璃批量操作条（保留系统 TabBar 零兼容坑）
                 if isEditing && !store.bookshelf.isEmpty {
@@ -379,6 +383,7 @@ public struct BookshelfView: View {
             }
             .onAppear {
                 headerController.disableSystemTopEdgeEffect = true
+                headerController.disableSystemBottomEdgeEffect = true
                 headerController.forceExpanded = shouldLockHeaderExpanded
                 scheduleSilentChapterSyncIfNeeded()
             }

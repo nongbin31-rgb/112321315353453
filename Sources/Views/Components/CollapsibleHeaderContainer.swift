@@ -29,7 +29,28 @@ public final class CollapsibleHeaderController: ObservableObject {
     public var pinnedHeaderHeight: CGFloat = 0
 
     /// 在非沉浸橱窗页面（书架 / 发现常规视图 / 足迹）上禁用 iOS 26 系统官方 topEdgeEffect，完全交由自研物理渐进高斯模糊接管
-    public var disableSystemTopEdgeEffect: Bool = false
+    public var disableSystemTopEdgeEffect: Bool = false {
+        didSet {
+            #if canImport(UIKit)
+            if let sv = observedScrollView {
+                let y = sv.contentOffset.y + sv.adjustedContentInset.top
+                syncEdgeEffects(for: sv, y: y)
+            }
+            #endif
+        }
+    }
+
+    /// 禁用 iOS 26 系统官方 bottomEdgeEffect，交由 Wenku8 同款纯高斯 DockUnderlay 接管底部渐进模糊
+    public var disableSystemBottomEdgeEffect: Bool = false {
+        didSet {
+            #if canImport(UIKit)
+            if let sv = observedScrollView {
+                let y = sv.contentOffset.y + sv.adjustedContentInset.top
+                syncEdgeEffects(for: sv, y: y)
+            }
+            #endif
+        }
+    }
 
     /// 可选自定义刷新圆圈垂直下移偏移量（用于如沉浸橱窗等忽略顶部安全区的页面；为 nil 时默认跟随 headerHeight）
     public var customRefreshControlOffset: CGFloat? = nil {
@@ -155,21 +176,27 @@ public final class CollapsibleHeaderController: ObservableObject {
         }
     }
 
-    private func syncTopEdgeEffect(for scrollView: UIScrollView, y: CGFloat) {
+    private func syncEdgeEffects(for scrollView: UIScrollView, y: CGFloat) {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *), AppDesignStyle.usesLiquidGlass {
             if disableSystemTopEdgeEffect {
                 if !scrollView.topEdgeEffect.isHidden {
                     scrollView.topEdgeEffect.isHidden = true
                 }
-                return
+            } else {
+                let shouldHide = hideTopEdgeEffectAtRest && y <= 24
+                if scrollView.topEdgeEffect.isHidden != shouldHide {
+                    scrollView.topEdgeEffect.isHidden = shouldHide
+                }
+                if !shouldHide {
+                    scrollView.topEdgeEffect.style = .soft
+                }
             }
-            let shouldHide = hideTopEdgeEffectAtRest && y <= 24
-            if scrollView.topEdgeEffect.isHidden != shouldHide {
-                scrollView.topEdgeEffect.isHidden = shouldHide
-            }
-            if !shouldHide {
-                scrollView.topEdgeEffect.style = .soft
+
+            if disableSystemBottomEdgeEffect {
+                if !scrollView.bottomEdgeEffect.isHidden {
+                    scrollView.bottomEdgeEffect.isHidden = true
+                }
             }
         }
         #endif
@@ -177,7 +204,7 @@ public final class CollapsibleHeaderController: ObservableObject {
 
     public func attachIfNeeded(to scrollView: UIScrollView) {
         let currentY = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
-        syncTopEdgeEffect(for: scrollView, y: currentY)
+        syncEdgeEffects(for: scrollView, y: currentY)
         scrollView.scrollsToTop = true
         applyRefreshControlOffsetIfNeeded(to: scrollView)
 
@@ -196,7 +223,7 @@ public final class CollapsibleHeaderController: ObservableObject {
         let topInset = scrollView.adjustedContentInset.top
         let y = scrollView.contentOffset.y + topInset
 
-        syncTopEdgeEffect(for: scrollView, y: y)
+        syncEdgeEffects(for: scrollView, y: y)
 
         // 处于顶部或下拉刷新负偏移区时，实时保持系统刷新圆圈位于悬浮顶栏正下方的空白处
         if y <= 24 {
@@ -525,6 +552,8 @@ private struct ProgressiveBlurBackdropRepresentable: UIViewRepresentable {
     let featherHeight: CGFloat
     let coveredContentHeight: CGFloat
     let plateauContentRatio: CGFloat
+    let safeEdgePlateauScale: CGFloat
+    let fromBottom: Bool
     let isVisible: Bool
 
     func makeUIView(context: Context) -> ProgressiveBlurContainerUIView {
@@ -535,6 +564,8 @@ private struct ProgressiveBlurBackdropRepresentable: UIViewRepresentable {
             featherHeight: featherHeight,
             coveredContentHeight: coveredContentHeight,
             plateauContentRatio: plateauContentRatio,
+            safeEdgePlateauScale: safeEdgePlateauScale,
+            fromBottom: fromBottom,
             isVisible: isVisible,
             animated: false
         )
@@ -548,6 +579,8 @@ private struct ProgressiveBlurBackdropRepresentable: UIViewRepresentable {
             featherHeight: featherHeight,
             coveredContentHeight: coveredContentHeight,
             plateauContentRatio: plateauContentRatio,
+            safeEdgePlateauScale: safeEdgePlateauScale,
+            fromBottom: fromBottom,
             isVisible: isVisible,
             animated: true
         )
@@ -576,6 +609,8 @@ private final class ProgressiveBlurContainerUIView: UIView {
     private var featherHeight: CGFloat = 56
     private var coveredContentHeight: CGFloat = 0
     private var plateauContentRatio: CGFloat = 0.0
+    private var safeEdgePlateauScale: CGFloat = 1.0
+    private var fromBottom: Bool = false
     private var currentVisible = false
     private var visibilityGeneration: UInt = 0
 
@@ -648,15 +683,20 @@ private final class ProgressiveBlurContainerUIView: UIView {
         featherHeight: CGFloat,
         coveredContentHeight: CGFloat,
         plateauContentRatio: CGFloat,
+        safeEdgePlateauScale: CGFloat,
+        fromBottom: Bool,
         isVisible: Bool,
         animated: Bool
     ) {
         let clampedBlur = min(max(blurRadius, 0.0), 24.0)
+        let clampedSafeScale = min(max(safeEdgePlateauScale, 0.0), 1.0)
         let styleChanged = (currentIsDark != isDark)
         let blurChanged = abs(self.blurRadius - clampedBlur) > 0.01
-        let geometryChanged = abs(self.featherHeight - featherHeight) > 0.5
+        let geometryChanged = (self.fromBottom != fromBottom)
+            || abs(self.featherHeight - featherHeight) > 0.5
             || abs(self.coveredContentHeight - coveredContentHeight) > 0.5
             || abs(self.plateauContentRatio - plateauContentRatio) > 0.01
+            || abs(self.safeEdgePlateauScale - clampedSafeScale) > 0.01
         let visibilityChanged = (self.currentVisible != isVisible)
 
         self.currentIsDark = isDark
@@ -664,6 +704,8 @@ private final class ProgressiveBlurContainerUIView: UIView {
         self.featherHeight = featherHeight
         self.coveredContentHeight = coveredContentHeight
         self.plateauContentRatio = min(max(plateauContentRatio, 0.0), 1.0)
+        self.safeEdgePlateauScale = clampedSafeScale
+        self.fromBottom = fromBottom
         self.currentVisible = isVisible
 
         if usesPureBackdrop {
@@ -792,21 +834,27 @@ private final class ProgressiveBlurContainerUIView: UIView {
         let h = bounds.height
         guard bounds.width > 0, h > 1 else { return }
 
-        let safeTop = max(0, h - featherHeight - coveredContentHeight)
-        let coreEnd = safeTop + coveredContentHeight * plateauContentRatio
+        let safeEdge = max(0, h - featherHeight - coveredContentHeight)
+        let coreEnd = safeEdge * safeEdgePlateauScale + coveredContentHeight * plateauContentRatio
         let plateauRatio = min(0.92, max(0.04, coreEnd / h))
         let (colors, locations) = Self.smoothstepStops(plateau: plateauRatio)
+        let startPt = fromBottom ? CGPoint(x: 0.5, y: 1.0) : CGPoint(x: 0.5, y: 0.0)
+        let endPt = fromBottom ? CGPoint(x: 0.5, y: 0.0) : CGPoint(x: 0.5, y: 1.0)
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if usesPureBackdrop {
             backdropLayer?.frame = bounds
             pureMaskLayer?.frame = bounds
+            pureMaskLayer?.startPoint = startPt
+            pureMaskLayer?.endPoint = endPt
             pureMaskLayer?.colors = colors
             pureMaskLayer?.locations = locations
         } else {
             fallbackEffectView?.frame = bounds
             fallbackMaskLayer?.frame = bounds
+            fallbackMaskLayer?.startPoint = startPt
+            fallbackMaskLayer?.endPoint = endPt
             fallbackMaskLayer?.colors = colors
             fallbackMaskLayer?.locations = locations
         }
@@ -850,12 +898,16 @@ public struct ProgressiveTopEdgeBlurView: View {
     public var coveredContentHeight: CGFloat
     /// 高原满模糊区覆盖 `coveredContentHeight` 的比例（0.0 完全对齐 Wenku8 FrostedHeader；0.84 适合展开工具栏）
     public var plateauContentRatio: CGFloat
-    /// 顶缘微弱渐隐黑纱浓度（对齐 Wenku8 DockLayout.topEdgeShadeOpacity = 0.055）
+    /// 安全区高度计入满模糊高原的比例（顶部为 1.0；底部 DockUnderlay 为 0.42 仅覆盖底槽并穿过 Tab 胶囊柔顺渐隐）
+    public var safeEdgePlateauScale: CGFloat
+    /// 边缘微弱渐隐黑纱浓度（顶部 0.055；底部 DockUnderlay 对齐 Wenku8 DockLayout.edgeShadeOpacity = 0.085）
     public var shadeOpacity: Double
     /// 是否覆盖外部预览用模糊度（nil 时实时读取全局 `appGlassBlur` 设置，默认 8）
     public var blurRadiusOverride: Double?
-    /// 是否向上延伸覆盖系统顶部安全区（顶部导航栏默认 true；设置页内嵌预览卡片传 false）
+    /// 是否延伸覆盖系统边缘安全区（导航栏/底栏默认 true；设置页内嵌预览卡片传 false）
     public var ignoresTopSafeArea: Bool
+    /// 是否从屏幕底部向上渐隐（false 为顶部 FrostedHeader；true 为底部 DockUnderlay）
+    public var fromBottom: Bool
     /// 是否显示（内部驱动渐显渐隐，无闪屏断层）
     public var isVisible: Bool
 
@@ -865,17 +917,21 @@ public struct ProgressiveTopEdgeBlurView: View {
         featherHeight: CGFloat = 56,
         coveredContentHeight: CGFloat = 0,
         plateauContentRatio: CGFloat = 0.0,
+        safeEdgePlateauScale: CGFloat = 1.0,
         shadeOpacity: Double = 0.055,
         blurRadiusOverride: Double? = nil,
         ignoresTopSafeArea: Bool = true,
+        fromBottom: Bool = false,
         isVisible: Bool = true
     ) {
         self.featherHeight = featherHeight
         self.coveredContentHeight = coveredContentHeight
         self.plateauContentRatio = plateauContentRatio
+        self.safeEdgePlateauScale = safeEdgePlateauScale
         self.shadeOpacity = shadeOpacity
         self.blurRadiusOverride = blurRadiusOverride
         self.ignoresTopSafeArea = ignoresTopSafeArea
+        self.fromBottom = fromBottom
         self.isVisible = isVisible
     }
 
@@ -895,8 +951,13 @@ public struct ProgressiveTopEdgeBlurView: View {
     private func backdropGeometryView(bodyHeight: CGFloat, activeBlur: Double, isDark: Bool) -> some View {
         let reader = GeometryReader { geo in
             let totalHeight = max(1, geo.size.height)
-            let safeTop = max(0, totalHeight - bodyHeight)
-            let plateauRatio = min(0.92, max(0.04, (safeTop + coveredContentHeight * plateauContentRatio) / totalHeight))
+            let safeEdge = max(0, totalHeight - bodyHeight)
+            let plateauRatio = min(
+                0.92,
+                max(0.04, (safeEdge * safeEdgePlateauScale + coveredContentHeight * plateauContentRatio) / totalHeight)
+            )
+            let gradStart: UnitPoint = fromBottom ? .bottom : .top
+            let gradEnd: UnitPoint = fromBottom ? .top : .bottom
 
             ZStack {
                 #if canImport(UIKit)
@@ -906,6 +967,8 @@ public struct ProgressiveTopEdgeBlurView: View {
                     featherHeight: featherHeight,
                     coveredContentHeight: coveredContentHeight,
                     plateauContentRatio: plateauContentRatio,
+                    safeEdgePlateauScale: safeEdgePlateauScale,
+                    fromBottom: fromBottom,
                     isVisible: isVisible
                 )
                 #else
@@ -914,14 +977,14 @@ public struct ProgressiveTopEdgeBlurView: View {
                     .mask(
                         LinearGradient(
                             stops: Self.smoothstepMaskStops(plateau: plateauRatio, end: 1.0),
-                            startPoint: .top,
-                            endPoint: .bottom
+                            startPoint: gradStart,
+                            endPoint: gradEnd
                         )
                     )
                     .opacity(isVisible && activeBlur > 0.05 ? 1 : 0)
                 #endif
 
-                // 照搬 Wenku8_Flutter DockLayout.topEdgeShadeOpacity = 0.055（仅 5.5% 极轻暗边）
+                // 照搬 Wenku8_Flutter DockLayout.topEdgeShadeOpacity (0.055) / edgeShadeOpacity (0.085)
                 if shadeOpacity > 0 && activeBlur > 0.05 {
                     LinearGradient(
                         stops: [
@@ -929,8 +992,8 @@ public struct ProgressiveTopEdgeBlurView: View {
                             .init(color: Color.black.opacity(shadeOpacity), location: plateauRatio),
                             .init(color: Color.clear, location: 1.0),
                         ],
-                        startPoint: .top,
-                        endPoint: .bottom
+                        startPoint: gradStart,
+                        endPoint: gradEnd
                     )
                     .opacity(isVisible ? 1 : 0)
                     .animation(.easeInOut(duration: 0.20), value: isVisible)
@@ -939,7 +1002,7 @@ public struct ProgressiveTopEdgeBlurView: View {
             .frame(width: geo.size.width, height: geo.size.height)
         }
         if ignoresTopSafeArea {
-            reader.ignoresSafeArea(edges: .top)
+            reader.ignoresSafeArea(edges: fromBottom ? .bottom : .top)
         } else {
             reader
         }
@@ -963,6 +1026,41 @@ public struct ProgressiveTopEdgeBlurView: View {
             stops.append(.init(color: Color.clear, location: 1.0))
         }
         return stops
+    }
+}
+
+/// 100% 照搬 Wenku8_Flutter `DockUnderlay`（底部悬浮栏下方的纯高斯渐进柔焦垫层）：
+/// - 绘于滚动列表之上、系统底部悬浮 TabBar 之下，指针完全透传（不拦截点击或滑动）
+/// - 满模糊区覆盖 Home Indicator 槽位（safeBottom × 0.42），穿过悬浮 TabBar 胶囊并向上延展 16pt Smoothstep 消散
+/// - 联动设置页「模糊度 (0~24)」滑块与 DockLayout.edgeShadeOpacity (0.085) 极轻底缘暗角
+public struct DockUnderlay: View {
+    public var featherAboveSafeArea: CGFloat
+    public var safeAreaPlateauFraction: CGFloat
+    public var shadeOpacity: Double
+    public var isVisible: Bool
+
+    public init(
+        featherAboveSafeArea: CGFloat = 16,
+        safeAreaPlateauFraction: CGFloat = 0.42,
+        shadeOpacity: Double = 0.085,
+        isVisible: Bool = true
+    ) {
+        self.featherAboveSafeArea = featherAboveSafeArea
+        self.safeAreaPlateauFraction = safeAreaPlateauFraction
+        self.shadeOpacity = shadeOpacity
+        self.isVisible = isVisible
+    }
+
+    public var body: some View {
+        ProgressiveTopEdgeBlurView(
+            featherHeight: featherAboveSafeArea,
+            coveredContentHeight: 0,
+            plateauContentRatio: 0.0,
+            safeEdgePlateauScale: safeAreaPlateauFraction,
+            shadeOpacity: shadeOpacity,
+            fromBottom: true,
+            isVisible: isVisible
+        )
     }
 }
 

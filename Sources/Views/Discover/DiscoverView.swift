@@ -232,6 +232,7 @@ public struct DiscoverView: View {
                                         // 分页控制器区（无论按页还是瀑布流均提供完整分页操作）
                                         paginationBar(scrollProxy: scrollProxy)
                                     }
+                                    .compatBottomScrollEdgeHidden(true)
                                     .refreshable {
                                         await reload(scrollProxy: scrollProxy)
                                     }
@@ -263,12 +264,16 @@ public struct DiscoverView: View {
                                     .padding(.top, isTopHeaderCollapsed ? pinnedHeaderHeight + 4 : headerHeight)
                             }
                         }
+                        .overlay(alignment: .bottom) {
+                            DockUnderlay(isVisible: !mangas.isEmpty)
+                        }
                         .navigationTitle(activeSource?.name ?? "发现")
                         .navigationBarTitleDisplayMode(.inline)
                         .compatNavigationBarHidden(true)
                         .background(ArchivePageBackground())
                         .onAppear {
                             headerController.disableSystemTopEdgeEffect = true
+                            headerController.disableSystemBottomEdgeEffect = true
                         }
                         .onChange(of: mangas.isEmpty) { empty in
                             headerController.forceExpanded = empty
@@ -280,6 +285,7 @@ public struct DiscoverView: View {
                         }
                         .task {
                             headerController.disableSystemTopEdgeEffect = true
+                            headerController.disableSystemBottomEdgeEffect = true
                             if store.selectedSourceID.isEmpty, let first = store.enabledSources.first {
                                 store.selectedSourceID = first.id
                             }

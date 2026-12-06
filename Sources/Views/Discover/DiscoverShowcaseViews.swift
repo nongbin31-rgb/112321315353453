@@ -455,6 +455,7 @@ struct DiscoverImmersiveShowcaseView: View {
                     )
                 }
                 .compatTopScrollEdgeSoftEffect()
+                .compatBottomScrollEdgeHidden(true)
                 .refreshable {
                     await showcaseController.ensureLoaded(
                         source: activeSource,
@@ -463,6 +464,9 @@ struct DiscoverImmersiveShowcaseView: View {
                     )
                 }
             }
+        }
+        .overlay(alignment: .bottom) {
+            DockUnderlay(isVisible: !showcaseController.channels.isEmpty || !showcaseController.heroItems.isEmpty)
         }
         .background(
             GeometryReader { proxy in
@@ -489,6 +493,7 @@ struct DiscoverImmersiveShowcaseView: View {
         )
         .onAppear {
             scrollBarController.hideTopEdgeEffectAtRest = true
+            scrollBarController.disableSystemBottomEdgeEffect = true
             scrollBarController.disableRefreshControlOffset = true
             scrollBarController.forceExpanded = true
         }
@@ -547,6 +552,7 @@ struct DiscoverImmersiveShowcaseView: View {
                     }
                     .coordinateSpace(name: "showcase_scroll")
                     .ignoresSafeArea(edges: .top)
+                    .compatBottomScrollEdgeHidden(true)
                     .refreshable {
                         await showcaseController.ensureLoaded(
                             source: activeSource,
@@ -567,10 +573,14 @@ struct DiscoverImmersiveShowcaseView: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 6)
             }
+            .overlay(alignment: .bottom) {
+                DockUnderlay(isVisible: !showcaseController.channels.isEmpty || !showcaseController.heroItems.isEmpty)
+            }
             .onAppear {
                 resolvedTopSafeInset = safeTop
                 scrollBarController.headerHeight = 96
                 scrollBarController.customRefreshControlOffset = safeTop + 50
+                scrollBarController.disableSystemBottomEdgeEffect = true
                 scrollBarController.disableRefreshControlOffset = false
                 scrollBarController.forceExpanded = true
             }
@@ -1388,10 +1398,14 @@ struct DiscoverCategoryFullFeedView: View {
                         categoryPaginationBar(scrollProxy: scrollProxy)
                     }
                     .compatTopScrollEdgeSoftEffect()
+                    .compatBottomScrollEdgeHidden(true)
                     .refreshable {
                         await loadPage(1, resetCache: true, scrollProxy: scrollProxy)
                     }
                 }
+            }
+            .overlay(alignment: .bottom) {
+                DockUnderlay(isVisible: !mangas.isEmpty)
             }
             .background(ArchivePageBackground(showHeaderDiagram: false))
             .navigationTitle(category.title)
