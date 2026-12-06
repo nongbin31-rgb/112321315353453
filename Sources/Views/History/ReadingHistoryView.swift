@@ -241,6 +241,8 @@ public struct ReadingHistoryView: View {
             }
             .onDisappear {
                 hudDismissTask?.cancel()
+                hudDismissTask = nil
+                hudMessage = nil
                 quickLaunchTask?.cancel()
                 quickLaunchingMangaKey = nil
             }

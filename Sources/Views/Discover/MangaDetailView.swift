@@ -205,6 +205,8 @@ public struct MangaDetailView: View {
         }
         .onDisappear {
             localNoticeDismissTask?.cancel()
+            localNoticeDismissTask = nil
+            localCollectionNotice = nil
         }
     }
 

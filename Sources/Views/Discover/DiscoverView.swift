@@ -294,7 +294,12 @@ public struct DiscoverView: View {
                             }
                         }
                         .onDisappear {
-                            noticeDismissTask?.cancel()
+                            dismissNotice(animated: false)
+                        }
+                        .onChange(of: store.discoverLayoutStyle) { newStyle in
+                            if newStyle == .immersiveShowcase {
+                                dismissNotice(animated: false)
+                            }
                         }
                         .sheet(isPresented: $showingJumpSheet) {
                             jumpPageSheet(scrollProxy: scrollProxy)
@@ -362,7 +367,11 @@ public struct DiscoverView: View {
                                     store.discoverLayoutStyle = style
                                 }
                                 triggerHaptic()
-                                showNotice("已切换：\(style.displayName)")
+                                if style != .immersiveShowcase {
+                                    showNotice("已切换：\(style.displayName)")
+                                } else {
+                                    dismissNotice(animated: false)
+                                }
                             } label: {
                                 Label {
                                     Text(style.displayName)
@@ -584,11 +593,18 @@ public struct DiscoverView: View {
             Text(text)
                 .font(.caption.weight(.medium))
             Spacer()
+            Image(systemName: "xmark")
+                .font(.caption2.weight(.semibold))
+                .opacity(0.75)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 7)
         .background(Color.orange.opacity(0.15))
         .foregroundStyle(.orange)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            dismissNotice()
+        }
         .transition(.move(edge: .top).combined(with: .opacity))
     }
 
@@ -1049,11 +1065,29 @@ public struct DiscoverView: View {
     private func showNotice(_ text: String) {
         noticeDismissTask?.cancel()
         noticeMessage = text
-        withAnimation { showNoticeBanner = true }
-        noticeDismissTask = Task {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            showNoticeBanner = true
+        }
+        noticeDismissTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 2_500_000_000)
             guard !Task.isCancelled else { return }
-            withAnimation { showNoticeBanner = false }
+            withAnimation(.easeInOut(duration: 0.2)) {
+                showNoticeBanner = false
+            }
+            noticeDismissTask = nil
+        }
+    }
+
+    private func dismissNotice(animated: Bool = true) {
+        noticeDismissTask?.cancel()
+        noticeDismissTask = nil
+        if animated {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                showNoticeBanner = false
+            }
+        } else {
+            showNoticeBanner = false
+            noticeMessage = nil
         }
     }
 
