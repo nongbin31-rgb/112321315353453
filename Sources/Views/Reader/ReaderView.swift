@@ -669,32 +669,6 @@ private struct WebtoonUpscaleBadgeView: View {
     @ObservedObject var state: PageUpscaleBadgeState
     let modelName: String
 
-    private var expectedAnchorHeight: CGFloat? {
-        guard contentWidth > 0 else { return nil }
-        let scale = UIScreen.main.scale
-        if let displayImage = slot.displayImage, displayImage.size.width > 0 {
-            let lockedAspect = slot.lastMeasuredAspectRatio
-                ?? aspectCache.resolvedRatio(for: page)
-                ?? (displayImage.size.height / displayImage.size.width)
-            return WebtoonAspectRatioCache.alignedHeight(
-                contentWidth: contentWidth,
-                aspectRatio: lockedAspect,
-                scale: scale
-            )
-        }
-        if slot.errorMessage != nil {
-            return 260
-        }
-        if let ratio = slot.lastMeasuredAspectRatio ?? aspectCache.resolvedRatio(for: page), ratio > 0 {
-            return WebtoonAspectRatioCache.alignedHeight(
-                contentWidth: contentWidth,
-                aspectRatio: ratio,
-                scale: scale
-            )
-        }
-        return nil
-    }
-
     var body: some View {
         if state.isUpscaling {
             HStack(spacing: 6) {
@@ -726,32 +700,6 @@ private final class ReaderHUDStatusBox: ObservableObject {
 private struct ReaderHUDSubtitleView: View {
     @ObservedObject var box: ReaderHUDStatusBox
     let fallbackText: String
-
-    private var expectedAnchorHeight: CGFloat? {
-        guard contentWidth > 0 else { return nil }
-        let scale = UIScreen.main.scale
-        if let displayImage = slot.displayImage, displayImage.size.width > 0 {
-            let lockedAspect = slot.lastMeasuredAspectRatio
-                ?? aspectCache.resolvedRatio(for: page)
-                ?? (displayImage.size.height / displayImage.size.width)
-            return WebtoonAspectRatioCache.alignedHeight(
-                contentWidth: contentWidth,
-                aspectRatio: lockedAspect,
-                scale: scale
-            )
-        }
-        if slot.errorMessage != nil {
-            return 260
-        }
-        if let ratio = slot.lastMeasuredAspectRatio ?? aspectCache.resolvedRatio(for: page), ratio > 0 {
-            return WebtoonAspectRatioCache.alignedHeight(
-                contentWidth: contentWidth,
-                aspectRatio: ratio,
-                scale: scale
-            )
-        }
-        return nil
-    }
 
     var body: some View {
         Text(box.text.isEmpty ? fallbackText : box.text)
@@ -3911,32 +3859,6 @@ private struct ReaderUpscalerSheet: View {
         let baseLeftIsNext = (layoutMode == .pagedRTL)
         let effectiveLeftIsNext = store.invertTapPageTurn ? !baseLeftIsNext : baseLeftIsNext
         return effectiveLeftIsNext ? "左→下一页 · 右→上一页" : "左→上一页 · 右→下一页"
-    }
-
-    private var expectedAnchorHeight: CGFloat? {
-        guard contentWidth > 0 else { return nil }
-        let scale = UIScreen.main.scale
-        if let displayImage = slot.displayImage, displayImage.size.width > 0 {
-            let lockedAspect = slot.lastMeasuredAspectRatio
-                ?? aspectCache.resolvedRatio(for: page)
-                ?? (displayImage.size.height / displayImage.size.width)
-            return WebtoonAspectRatioCache.alignedHeight(
-                contentWidth: contentWidth,
-                aspectRatio: lockedAspect,
-                scale: scale
-            )
-        }
-        if slot.errorMessage != nil {
-            return 260
-        }
-        if let ratio = slot.lastMeasuredAspectRatio ?? aspectCache.resolvedRatio(for: page), ratio > 0 {
-            return WebtoonAspectRatioCache.alignedHeight(
-                contentWidth: contentWidth,
-                aspectRatio: ratio,
-                scale: scale
-            )
-        }
-        return nil
     }
 
     var body: some View {
