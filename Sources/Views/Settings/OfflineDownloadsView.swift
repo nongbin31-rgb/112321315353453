@@ -264,7 +264,8 @@ public struct OfflineDownloadsView: View {
     private func openOfflineReader(summary: OfflineMangaSummary, chapter: MangaChapter) {
         let allChapters = summary.chapters.map(\.chapter)
         let saved = store.progress(for: summary.manga)
-        let shouldResume = (saved?.chapterID == chapter.id) && (saved?.isChapterFinished != true)
+        let isLatestChapter = (allChapters.last?.id == chapter.id)
+        let shouldResume = (saved?.chapterID == chapter.id) && (saved?.isChapterFinished != true || isLatestChapter)
         let pageIndex = shouldResume ? saved?.pageIndex : 0
         let pageOffsetRatio = shouldResume ? saved?.pageOffsetRatio : nil
         launchPayload = OfflineReaderPayload(

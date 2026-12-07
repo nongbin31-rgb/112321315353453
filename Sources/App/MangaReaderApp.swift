@@ -24,6 +24,8 @@ public struct KedaOnlineReaderApp: App {
                         store.applyWindowInterfaceStyle()
                         WifiTransferManager.shared.bind(store: store)
                         WifiTransferManager.shared.refreshNetworkAddress()
+                    } else if newPhase == .background {
+                        store.flushPersistenceSynchronously()
                     }
                 }
         }

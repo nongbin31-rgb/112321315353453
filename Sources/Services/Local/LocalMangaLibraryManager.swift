@@ -1120,6 +1120,44 @@ public final class LocalMangaLibraryManager: ObservableObject {
         }
     }
 
+    /// 探测本地漫画页面真实像素/页面尺寸（CBZ/ZIP 仅读图片文件头，PDF 读 MediaBox，零位图解码开销）
+    public nonisolated func probeImageSize(for urlString: String) -> CGSize? {
+        guard urlString.hasPrefix("localmanga://") else { return nil }
+        let stripped = String(urlString.dropFirst("localmanga://".count))
+        let parts = stripped.split(separator: "/").map(String.init)
+        guard parts.count >= 2 else { return nil }
+
+        switch parts[0] {
+        case "volzip", "zip":
+            guard let data = extractRawImageData(for: urlString) else { return nil }
+            return OnlineImageLoader.probeImageHeaderSize(from: data)
+
+        case "volpdf":
+            guard parts.count >= 4,
+                  let pgIdx = Int(parts[3]),
+                  let record = recordSnapshot(for: parts[1]),
+                  let vol = record.resolvedVolumes.first(where: { $0.id == parts[2] }) else {
+                return nil
+            }
+            let archiveURL = archivesDirectory.appendingPathComponent(vol.archiveFileName)
+            return LocalPDFArchiveReader.pageSize(at: archiveURL, pageIndex: pgIdx)
+
+        case "pdf":
+            let mangaID = parts[1]
+            guard parts.count >= 3,
+                  let pgIdx = Int(parts[2]),
+                  let record = recordSnapshot(for: mangaID),
+                  let firstVol = record.resolvedVolumes.first else {
+                return nil
+            }
+            let archiveURL = archivesDirectory.appendingPathComponent(firstVol.archiveFileName)
+            return LocalPDFArchiveReader.pageSize(at: archiveURL, pageIndex: pgIdx)
+
+        default:
+            return nil
+        }
+    }
+
     #if canImport(UIKit)
     public nonisolated func renderImage(for urlString: String) -> UIImage? {
         guard urlString.hasPrefix("localmanga://") else { return nil }

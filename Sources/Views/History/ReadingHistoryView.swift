@@ -786,7 +786,7 @@ public struct ReadingHistoryView: View {
                 let targetPageOffsetRatio: Double?
 
                 if let progress,
-                   !progress.isCompleted,
+                   !progress.isManuallyMarkedCompleted,
                    let resolved = store.resolveResumeTarget(
                        for: resolvedManga,
                        fallbackManga: manga,
@@ -798,8 +798,8 @@ public struct ReadingHistoryView: View {
                     targetPageOffsetRatio = resolved.pageOffsetRatio
                 } else if let histChapterID = item.lastChapterID,
                           let matchIdx = chapters.firstIndex(where: { $0.id == histChapterID }) {
-                    if item.lastIsAtChapterBottom == true {
-                        targetChapter = (matchIdx + 1 < chapters.count) ? chapters[matchIdx + 1] : chapters[matchIdx]
+                    if item.lastIsAtChapterBottom == true, matchIdx + 1 < chapters.count {
+                        targetChapter = chapters[matchIdx + 1]
                         targetPageIndex = 0
                         targetPageOffsetRatio = nil
                     } else {

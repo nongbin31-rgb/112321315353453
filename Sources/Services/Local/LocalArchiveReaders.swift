@@ -459,6 +459,18 @@ public enum LocalPDFArchiveReader {
         return doc.pageCount
     }
 
+    public static func pageSize(at url: URL, pageIndex: Int) -> CGSize? {
+        guard let doc = PDFDocument(url: url),
+              pageIndex >= 0,
+              pageIndex < doc.pageCount,
+              let page = doc.page(at: pageIndex) else {
+            return nil
+        }
+        let bounds = page.bounds(for: .mediaBox)
+        guard bounds.width > 1, bounds.height > 1 else { return nil }
+        return bounds.size
+    }
+
     #if canImport(UIKit)
     public static func renderPage(
         at url: URL,

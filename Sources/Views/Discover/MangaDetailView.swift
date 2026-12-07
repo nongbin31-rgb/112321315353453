@@ -674,7 +674,8 @@ public struct MangaDetailView: View {
 
                         HStack(spacing: 10) {
                             Button {
-                                let shouldResumeInChapter = isCurrent && (saved?.isChapterFinished != true)
+                                let isLatestChapter = (chapters.last?.id == chapter.id)
+                                let shouldResumeInChapter = isCurrent && (saved?.isChapterFinished != true || isLatestChapter)
                                 launchPayload = ReaderLaunchPayload(
                                     chapters: chapters,
                                     initialChapter: chapter,
@@ -943,10 +944,10 @@ public struct MangaDetailView: View {
         let volumeChapterIDs = Set(volume.chapterIDs)
         let saved = store.progress(for: currentManga)
 
-        // 若点击的分册恰好是当前阅读中的分册且尚未读完，则精准恢复至上次页码与长图偏移
+        // 若点击的分册恰好是当前阅读中的分册（未读完或为最新一话末尾），则精准恢复至上次页码与长图偏移
         if let saved,
            volumeChapterIDs.contains(saved.chapterID),
-           !saved.isChapterFinished,
+           (!saved.isChapterFinished || readerChapters.last?.id == saved.chapterID),
            let matchedChapter = readerChapters.first(where: { $0.id == saved.chapterID }) {
             launchPayload = ReaderLaunchPayload(
                 chapters: readerChapters,

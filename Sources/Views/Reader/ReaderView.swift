@@ -94,26 +94,42 @@ private struct WebtoonViewportSnapshot: Equatable {
     let isAtBottom: Bool
 }
 
-/// 底层 UIScrollView KVO 节流桥接盒（避免 120Hz 滚动期间每帧创建异步任务，同时精确测速驱动全局滚动门控）
+/// 底层 UIScrollView KVO 节流桥接盒（避免 120Hz 滚动期间每帧创建异步任务，同时监听 contentSize 变化支撑锚点锁定）
 private final class WebtoonScrollObserverBox {
     private var offsetObservation: NSKeyValueObservation?
+    private var contentSizeObservation: NSKeyValueObservation?
     private var lastSampleTime: CFTimeInterval = 0
     private var lastVelocityTime: CFTimeInterval = 0
     private var lastOffsetY: CGFloat = 0
+    private var lastObservedContentHeight: CGFloat = 0
     private var trailingWorkItem: DispatchWorkItem?
     private var hasReportedTouchInDrag = false
 
     func bind(
         to scrollView: UIScrollView,
         onManualTouch: @escaping () -> Void,
-        onThrottledSample: @escaping () -> Void
+        onThrottledSample: @escaping () -> Void,
+        onScrollSettled: @escaping () -> Void,
+        onContentSizeChanged: @escaping () -> Void
     ) {
         offsetObservation?.invalidate()
+        contentSizeObservation?.invalidate()
         trailingWorkItem?.cancel()
         lastSampleTime = 0
         lastVelocityTime = CACurrentMediaTime()
         lastOffsetY = scrollView.contentOffset.y
+        lastObservedContentHeight = scrollView.contentSize.height
         hasReportedTouchInDrag = false
+
+        contentSizeObservation = scrollView.observe(\.contentSize, options: [.new]) { [weak self] sv, _ in
+            guard let self else { return }
+            let newH = sv.contentSize.height
+            guard abs(newH - self.lastObservedContentHeight) > 1.0 else { return }
+            self.lastObservedContentHeight = newH
+            DispatchQueue.main.async {
+                onContentSizeChanged()
+            }
+        }
 
         offsetObservation = scrollView.observe(\.contentOffset, options: [.new]) { [weak self] sv, _ in
             guard let self else { return }
@@ -164,6 +180,9 @@ private final class WebtoonScrollObserverBox {
                     velocityPtPerSec: 0
                 )
                 onThrottledSample()
+                if !sv.isTracking && !sv.isDragging {
+                    onScrollSettled()
+                }
             }
             self.trailingWorkItem = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
@@ -173,6 +192,8 @@ private final class WebtoonScrollObserverBox {
     func invalidate() {
         offsetObservation?.invalidate()
         offsetObservation = nil
+        contentSizeObservation?.invalidate()
+        contentSizeObservation = nil
         trailingWorkItem?.cancel()
         trailingWorkItem = nil
         ReaderScrollActivityGate.shared.reset()
@@ -183,9 +204,17 @@ private final class WebtoonScrollObserverBox {
     }
 }
 
-/// 条漫视口精确追踪与两阶段像素级续读恢复器（非 ObservableObject，绝不引发 SwiftUI 全量重排）
+/// 条漫视口精确追踪、持久锚点锁与上方增高补偿器（非 ObservableObject，绝不引发 SwiftUI 全量重排）
 @MainActor
 private final class WebtoonViewportTracker {
+    struct ActiveRestoreAnchor {
+        let pageIndex: Int
+        let offsetRatio: Double
+        let armedAt: CFTimeInterval
+        var hasAlignedWithRealHeight: Bool
+        var hasNotifiedAlignment: Bool
+    }
+
     private final class WeakPageViewBox {
         weak var view: UIView?
         init(_ view: UIView) { self.view = view }
@@ -194,57 +223,151 @@ private final class WebtoonViewportTracker {
     private weak var scrollView: UIScrollView?
     private let observerBox = WebtoonScrollObserverBox()
     private var pageViews: [Int: WeakPageViewBox] = [:]
+    private var lastKnownPageHeights: [Int: CGFloat] = [:]
+    private var resolvedRealHeightPages: Set<Int> = []
+    private var restoreAnchorReleaseTask: Task<Void, Never>?
+    private var isApplyingProgrammaticOffset = false
 
     var totalPages: Int = 0
     var isSuppressed: Bool = false
     var onViewportChanged: ((WebtoonViewportSnapshot) -> Void)?
-    var onDeferredSubPageAligned: ((Int, Double) -> Void)?
+    var onScrollSettled: (() -> Void)?
+    var onRestoreAnchorAligned: ((Int, Double, Bool) -> Void)?
 
     private(set) var latestSnapshot: WebtoonViewportSnapshot?
     private(set) var hasUserInteracted: Bool = false
-    private var deferredSubPageTarget: (pageIndex: Int, ratio: Double)?
+    private(set) var activeRestoreAnchor: ActiveRestoreAnchor?
 
     nonisolated init() {}
 
     func resetForChapterChange() {
+        restoreAnchorReleaseTask?.cancel()
+        restoreAnchorReleaseTask = nil
         pageViews.removeAll()
+        lastKnownPageHeights.removeAll()
+        resolvedRealHeightPages.removeAll()
         latestSnapshot = nil
         hasUserInteracted = false
-        deferredSubPageTarget = nil
+        activeRestoreAnchor = nil
         ReaderScrollActivityGate.shared.reset()
     }
 
     func prepareForRestore() {
         hasUserInteracted = false
-        deferredSubPageTarget = nil
     }
 
-    func armDeferredTarget(pageIndex: Int, offsetRatio: Double) {
-        guard !hasUserInteracted, offsetRatio > 0.005 else {
-            deferredSubPageTarget = nil
+    func armRestoreAnchor(pageIndex: Int, offsetRatio: Double) {
+        restoreAnchorReleaseTask?.cancel()
+        restoreAnchorReleaseTask = nil
+        guard !hasUserInteracted else {
+            activeRestoreAnchor = nil
             return
         }
-        deferredSubPageTarget = (pageIndex, min(max(offsetRatio, 0.0), 0.995))
+        let clamped = min(max(offsetRatio, 0.0), 1.0)
+        activeRestoreAnchor = ActiveRestoreAnchor(
+            pageIndex: pageIndex,
+            offsetRatio: clamped,
+            armedAt: CACurrentMediaTime(),
+            hasAlignedWithRealHeight: false,
+            hasNotifiedAlignment: false
+        )
+        scheduleRestoreAnchorExpiry(afterNanoseconds: 6_000_000_000)
     }
 
-    func clearDeferredTarget() {
-        deferredSubPageTarget = nil
+    func clearRestoreAnchor() {
+        restoreAnchorReleaseTask?.cancel()
+        restoreAnchorReleaseTask = nil
+        activeRestoreAnchor = nil
     }
 
-    func registerOrUpdatePageView(_ view: UIView, for pageIndex: Int, hasResolvedImageRatio: Bool) {
+    private func scheduleRestoreAnchorExpiry(afterNanoseconds delay: UInt64) {
+        restoreAnchorReleaseTask?.cancel()
+        restoreAnchorReleaseTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: delay)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.activeRestoreAnchor = nil
+        }
+    }
+
+    func registerOrUpdatePageView(
+        _ view: UIView,
+        for pageIndex: Int,
+        hasResolvedImageRatio: Bool,
+        expectedHeight: CGFloat?
+    ) {
         attachScrollViewIfNeeded(from: view)
         pageViews[pageIndex] = WeakPageViewBox(view)
 
-        // 若目标长图此前在冷网络加载中，当其真实高度首次上屏布局完成且用户未手动滑动时，立即补齐页内精确偏移
-        if let deferred = deferredSubPageTarget,
-           deferred.pageIndex == pageIndex,
-           hasResolvedImageRatio,
-           !hasUserInteracted,
-           view.bounds.height > 10 {
-            deferredSubPageTarget = nil
-            if applySubPageOffset(pageIndex: deferred.pageIndex, offsetRatio: deferred.ratio) {
-                _ = captureImmediateSnapshot(totalPages: totalPages)
-                onDeferredSubPageAligned?(deferred.pageIndex, deferred.ratio)
+        let currentHeight = view.bounds.height
+        guard currentHeight > 1 else { return }
+
+        // 严格确认该 Cell 的真实布局高度已真正生效，杜绝按旧占位高误消费恢复锚点
+        let isLayoutSettledForTargetHeight: Bool = {
+            guard hasResolvedImageRatio, let expectedHeight, expectedHeight > 1 else {
+                return !hasResolvedImageRatio
+            }
+            return abs(currentHeight - expectedHeight) <= 1.5
+        }()
+
+        if hasResolvedImageRatio && isLayoutSettledForTargetHeight {
+            resolvedRealHeightPages.insert(pageIndex)
+        }
+
+        let previousHeight = lastKnownPageHeights[pageIndex]
+        if expectedHeight == nil || abs(currentHeight - (expectedHeight ?? currentHeight)) <= 1.5 {
+            lastKnownPageHeights[pageIndex] = currentHeight
+        }
+
+        // 1. 恢复守护期：用户未手动交互且上方页面或目标页高度变更时，持续将视口重钉回精确锚点
+        if var anchor = activeRestoreAnchor, !hasUserInteracted {
+            if pageIndex <= anchor.pageIndex {
+                let targetIsReal = resolvedRealHeightPages.contains(anchor.pageIndex)
+                if applySubPageOffset(pageIndex: anchor.pageIndex, offsetRatio: anchor.offsetRatio) {
+                    _ = captureImmediateSnapshot(totalPages: totalPages)
+                    if targetIsReal {
+                        anchor.hasAlignedWithRealHeight = true
+                        let shouldNotify = !anchor.hasNotifiedAlignment
+                        anchor.hasNotifiedAlignment = true
+                        activeRestoreAnchor = anchor
+                        // 真实高度首次就位后保留 2.0s 守护窗拦截上游异步加载顶偏，无后续变化即自动解除
+                        scheduleRestoreAnchorExpiry(afterNanoseconds: 2_000_000_000)
+                        if shouldNotify {
+                            onRestoreAnchorAligned?(anchor.pageIndex, anchor.offsetRatio, true)
+                        }
+                    } else {
+                        activeRestoreAnchor = anchor
+                    }
+                }
+            }
+            return
+        }
+
+        // 2. 常规阅读期：若视口上方的页面异步加载撑高或收缩，静默等量补偿 contentOffset.y，确保当前阅览画面 0px 跳动
+        if !isSuppressed,
+           let scrollView,
+           !scrollView.isTracking,
+           !scrollView.isDragging,
+           !scrollView.isDecelerating,
+           scrollView.contentOffset.y > 4,
+           let prevH = previousHeight,
+           prevH > 1,
+           expectedHeight == nil || abs(currentHeight - (expectedHeight ?? currentHeight)) <= 1.5 {
+            let deltaH = currentHeight - prevH
+            if abs(deltaH) > 1.5 {
+                let frameInScroll = view.convert(view.bounds, to: scrollView)
+                if frameInScroll.maxY - deltaH <= scrollView.contentOffset.y + 4.0 {
+                    let maxOffsetY = max(0, scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom)
+                    let compensatedY = min(max(0, scrollView.contentOffset.y + deltaH), maxOffsetY)
+                    if abs(scrollView.contentOffset.y - compensatedY) > 0.5 {
+                        isApplyingProgrammaticOffset = true
+                        scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: compensatedY), animated: false)
+                        isApplyingProgrammaticOffset = false
+                    }
+                }
             }
         }
     }
@@ -275,12 +398,31 @@ private final class WebtoonViewportTracker {
             onManualTouch: { [weak self] in
                 guard let self else { return }
                 self.hasUserInteracted = true
-                self.deferredSubPageTarget = nil
+                self.clearRestoreAnchor()
             },
             onThrottledSample: { [weak self] in
-                guard let self, !self.isSuppressed else { return }
+                guard let self, !self.isSuppressed, !self.isApplyingProgrammaticOffset else { return }
                 if let snap = self.captureImmediateSnapshot(totalPages: self.totalPages) {
                     self.onViewportChanged?(snap)
+                }
+            },
+            onScrollSettled: { [weak self] in
+                guard let self, !self.isSuppressed, !self.isApplyingProgrammaticOffset else { return }
+                self.onScrollSettled?()
+            },
+            onContentSizeChanged: { [weak self] in
+                guard let self, !self.hasUserInteracted, var anchor = self.activeRestoreAnchor else { return }
+                guard self.applySubPageOffset(pageIndex: anchor.pageIndex, offsetRatio: anchor.offsetRatio) else { return }
+                _ = self.captureImmediateSnapshot(totalPages: self.totalPages)
+                if self.resolvedRealHeightPages.contains(anchor.pageIndex) {
+                    anchor.hasAlignedWithRealHeight = true
+                    let shouldNotify = !anchor.hasNotifiedAlignment
+                    anchor.hasNotifiedAlignment = true
+                    self.activeRestoreAnchor = anchor
+                    self.scheduleRestoreAnchorExpiry(afterNanoseconds: 2_000_000_000)
+                    if shouldNotify {
+                        self.onRestoreAnchorAligned?(anchor.pageIndex, anchor.offsetRatio, true)
+                    }
                 }
             }
         )
@@ -300,13 +442,20 @@ private final class WebtoonViewportTracker {
         guard frameInScroll.height > 1, frameInScroll.minY.isFinite else {
             return false
         }
-        let clampedRatio = CGFloat(min(max(offsetRatio, 0.0), 0.995))
-        let desiredY = frameInScroll.minY + clampedRatio * frameInScroll.height
         let effectiveContentHeight = max(scrollView.contentSize.height, frameInScroll.maxY)
         let maxOffsetY = max(0, effectiveContentHeight - scrollView.bounds.height + scrollView.adjustedContentInset.bottom)
+        let desiredY: CGFloat
+        if offsetRatio >= 0.995 {
+            desiredY = maxOffsetY
+        } else {
+            let clampedRatio = CGFloat(min(max(offsetRatio, 0.0), 0.995))
+            desiredY = frameInScroll.minY + clampedRatio * frameInScroll.height
+        }
         let finalY = min(max(0, desiredY), maxOffsetY)
         if abs(scrollView.contentOffset.y - finalY) > 0.5 {
+            isApplyingProgrammaticOffset = true
             scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: finalY), animated: false)
+            isApplyingProgrammaticOffset = false
         }
         return true
     }
@@ -410,22 +559,34 @@ private final class WebtoonViewportTracker {
 private struct WebtoonPageAnchorRepresentable: UIViewRepresentable {
     let pageIndex: Int
     let hasResolvedImageRatio: Bool
+    let expectedHeight: CGFloat?
     let tracker: WebtoonViewportTracker
 
     func makeUIView(context: Context) -> WebtoonPageAnchorUIView {
         let view = WebtoonPageAnchorUIView()
-        view.configure(pageIndex: pageIndex, hasResolvedImageRatio: hasResolvedImageRatio, tracker: tracker)
+        view.configure(
+            pageIndex: pageIndex,
+            hasResolvedImageRatio: hasResolvedImageRatio,
+            expectedHeight: expectedHeight,
+            tracker: tracker
+        )
         return view
     }
 
     func updateUIView(_ uiView: WebtoonPageAnchorUIView, context: Context) {
-        uiView.configure(pageIndex: pageIndex, hasResolvedImageRatio: hasResolvedImageRatio, tracker: tracker)
+        uiView.configure(
+            pageIndex: pageIndex,
+            hasResolvedImageRatio: hasResolvedImageRatio,
+            expectedHeight: expectedHeight,
+            tracker: tracker
+        )
     }
 }
 
 private final class WebtoonPageAnchorUIView: UIView {
     private var pageIndex: Int = 0
     private var hasResolvedImageRatio: Bool = false
+    private var expectedHeight: CGFloat?
     private weak var tracker: WebtoonViewportTracker?
     private var lastReportedHeight: CGFloat = -1
 
@@ -439,14 +600,34 @@ private final class WebtoonPageAnchorUIView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func configure(pageIndex: Int, hasResolvedImageRatio: Bool, tracker: WebtoonViewportTracker) {
-        let indexOrRatioChanged = (self.pageIndex != pageIndex) || (self.hasResolvedImageRatio != hasResolvedImageRatio)
+    private func isHeightMatchedForCurrentBounds() -> Bool {
+        guard let expectedHeight, expectedHeight > 1 else {
+            return true
+        }
+        return abs(bounds.height - expectedHeight) <= 1.5
+    }
+
+    func configure(
+        pageIndex: Int,
+        hasResolvedImageRatio: Bool,
+        expectedHeight: CGFloat?,
+        tracker: WebtoonViewportTracker
+    ) {
+        let stateChanged = (self.pageIndex != pageIndex)
+            || (self.hasResolvedImageRatio != hasResolvedImageRatio)
+            || (self.expectedHeight != expectedHeight)
         self.pageIndex = pageIndex
         self.hasResolvedImageRatio = hasResolvedImageRatio
+        self.expectedHeight = expectedHeight
         self.tracker = tracker
-        if window != nil && (indexOrRatioChanged || abs(bounds.height - lastReportedHeight) > 0.5) {
+        if window != nil && (stateChanged || abs(bounds.height - lastReportedHeight) > 0.5) && isHeightMatchedForCurrentBounds() {
             lastReportedHeight = bounds.height
-            tracker.registerOrUpdatePageView(self, for: pageIndex, hasResolvedImageRatio: hasResolvedImageRatio)
+            tracker.registerOrUpdatePageView(
+                self,
+                for: pageIndex,
+                hasResolvedImageRatio: hasResolvedImageRatio,
+                expectedHeight: expectedHeight
+            )
         }
     }
 
@@ -454,15 +635,25 @@ private final class WebtoonPageAnchorUIView: UIView {
         super.didMoveToWindow()
         if window != nil {
             lastReportedHeight = bounds.height
-            tracker?.registerOrUpdatePageView(self, for: pageIndex, hasResolvedImageRatio: hasResolvedImageRatio)
+            tracker?.registerOrUpdatePageView(
+                self,
+                for: pageIndex,
+                hasResolvedImageRatio: hasResolvedImageRatio,
+                expectedHeight: expectedHeight
+            )
         }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        if window != nil, abs(bounds.height - lastReportedHeight) > 0.5 {
+        if window != nil && (abs(bounds.height - lastReportedHeight) > 0.5 || hasResolvedImageRatio) {
             lastReportedHeight = bounds.height
-            tracker?.registerOrUpdatePageView(self, for: pageIndex, hasResolvedImageRatio: hasResolvedImageRatio)
+            tracker?.registerOrUpdatePageView(
+                self,
+                for: pageIndex,
+                hasResolvedImageRatio: hasResolvedImageRatio,
+                expectedHeight: expectedHeight
+            )
         }
     }
 }
@@ -477,6 +668,32 @@ private final class PageUpscaleBadgeState: ObservableObject {
 private struct WebtoonUpscaleBadgeView: View {
     @ObservedObject var state: PageUpscaleBadgeState
     let modelName: String
+
+    private var expectedAnchorHeight: CGFloat? {
+        guard contentWidth > 0 else { return nil }
+        let scale = UIScreen.main.scale
+        if let displayImage = slot.displayImage, displayImage.size.width > 0 {
+            let lockedAspect = slot.lastMeasuredAspectRatio
+                ?? aspectCache.resolvedRatio(for: page)
+                ?? (displayImage.size.height / displayImage.size.width)
+            return WebtoonAspectRatioCache.alignedHeight(
+                contentWidth: contentWidth,
+                aspectRatio: lockedAspect,
+                scale: scale
+            )
+        }
+        if slot.errorMessage != nil {
+            return 260
+        }
+        if let ratio = slot.lastMeasuredAspectRatio ?? aspectCache.resolvedRatio(for: page), ratio > 0 {
+            return WebtoonAspectRatioCache.alignedHeight(
+                contentWidth: contentWidth,
+                aspectRatio: ratio,
+                scale: scale
+            )
+        }
+        return nil
+    }
 
     var body: some View {
         if state.isUpscaling {
@@ -509,6 +726,32 @@ private final class ReaderHUDStatusBox: ObservableObject {
 private struct ReaderHUDSubtitleView: View {
     @ObservedObject var box: ReaderHUDStatusBox
     let fallbackText: String
+
+    private var expectedAnchorHeight: CGFloat? {
+        guard contentWidth > 0 else { return nil }
+        let scale = UIScreen.main.scale
+        if let displayImage = slot.displayImage, displayImage.size.width > 0 {
+            let lockedAspect = slot.lastMeasuredAspectRatio
+                ?? aspectCache.resolvedRatio(for: page)
+                ?? (displayImage.size.height / displayImage.size.width)
+            return WebtoonAspectRatioCache.alignedHeight(
+                contentWidth: contentWidth,
+                aspectRatio: lockedAspect,
+                scale: scale
+            )
+        }
+        if slot.errorMessage != nil {
+            return 260
+        }
+        if let ratio = slot.lastMeasuredAspectRatio ?? aspectCache.resolvedRatio(for: page), ratio > 0 {
+            return WebtoonAspectRatioCache.alignedHeight(
+                contentWidth: contentWidth,
+                aspectRatio: ratio,
+                scale: scale
+            )
+        }
+        return nil
+    }
 
     var body: some View {
         Text(box.text.isEmpty ? fallbackText : box.text)
@@ -1068,6 +1311,7 @@ public struct ReaderView: View {
     @State private var pendingRestoreAnchorPageIndex: Int? = nil
     @State private var isInitialResumeSession = false
     @State private var isRestoringInitialPage = false
+    @State private var isSyncingPageIndexFromRestore = false
     @State private var isMaskingWebtoonRestore = false
     @State private var requestedScrollIndex: Int? = nil
     @State private var requestedScrollOffsetRatio: Double? = nil
@@ -1369,6 +1613,9 @@ public struct ReaderView: View {
             store.endReadingSession()
             ReaderDeviceInfoStore.shared.stopMonitoring()
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)) { _ in
+            persistCurrentReadingProgressImmediately()
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             store.beginReadingSession()
             ReaderDeviceInfoStore.shared.startMonitoring()
@@ -1414,7 +1661,7 @@ public struct ReaderView: View {
             if showChrome && (store.readerProgressStyle == .vernierDial || store.readerProgressStyle == .heatmapSeg) {
                 refreshPageCacheSnapshot()
             }
-            guard !isRestoringInitialPage, !pages.isEmpty else { return }
+            guard !isRestoringInitialPage, !isSyncingPageIndexFromRestore, !pages.isEmpty else { return }
             if activeLayoutMode != .verticalWebtoon || isCompareMode {
                 scheduleProgressPersist(
                     pageIndex: newIndex,
@@ -2601,6 +2848,19 @@ public struct ReaderView: View {
         if ratio >= 1.85 {
             store.recordAutoDetectedCategory(.koreanWebtoon, for: manga)
             if activeLayoutMode != .verticalWebtoon {
+                if pendingRestoreAnchorPageIndex == nil,
+                   let saved = store.progress(for: manga),
+                   saved.chapterID == currentChapter.id,
+                   (!saved.isChapterFinished || chapters.last?.id == currentChapter.id) {
+                    let resolvedIdx = min(max(0, saved.pageIndex), max(0, pages.count - 1))
+                    let resolvedRatio = saved.pageOffsetRatio.map { min(max($0, 0.0), 1.0) }
+                    if resolvedIdx > 0 || (resolvedRatio ?? 0) > 0.005 {
+                        pendingRestoreAnchorPageIndex = resolvedIdx
+                        pendingRestoreOffsetRatio = resolvedRatio
+                        isRestoringInitialPage = true
+                        isMaskingWebtoonRestore = true
+                    }
+                }
                 withAnimation(.easeInOut(duration: 0.25)) {
                     activeLayoutMode = .verticalWebtoon
                 }
@@ -2615,8 +2875,8 @@ public struct ReaderView: View {
             if pages.indices.contains(snapshot.focusPageIndex), currentPageIndex != snapshot.focusPageIndex {
                 currentPageIndex = snapshot.focusPageIndex
             }
-            // 同张超长图内部滚动每跨越约 4% 步进或触底状态改变时触发防抖落盘，确保同图滑多屏切后台不丢进度
-            let ratioBucket = Int((snapshot.topPageOffsetRatio * 25.0).rounded(.down))
+            // 同张超长图内部滚动每跨越约 1% 步进或触底状态改变时触发防抖落盘，消除大步进丢失的半屏误差
+            let ratioBucket = Int((snapshot.topPageOffsetRatio * 100.0).rounded(.down))
             let bucketKey = "\(currentChapter.id)#\(snapshot.topAnchorPageIndex)#\(ratioBucket)#\(snapshot.isAtBottom ? 1 : 0)"
             if bucketKey != lastPersistedWebtoonBucket {
                 lastPersistedWebtoonBucket = bucketKey
@@ -2627,11 +2887,20 @@ public struct ReaderView: View {
                 )
             }
         }
-        webtoonTracker.onDeferredSubPageAligned = { alignedPageIndex, alignedRatio in
-            if pages.indices.contains(alignedPageIndex), currentPageIndex != alignedPageIndex {
-                currentPageIndex = alignedPageIndex
+        webtoonTracker.onScrollSettled = {
+            guard !isRestoringInitialPage, !isProgrammaticJumping, !pages.isEmpty else { return }
+            scheduleWebtoonProgressPersistFromLatestSnapshot(forceExact: true)
+        }
+        webtoonTracker.onRestoreAnchorAligned = { alignedPageIndex, alignedRatio, alignedWithRealHeight in
+            if alignedWithRealHeight,
+               let snap = webtoonTracker.captureImmediateSnapshot(totalPages: pages.count),
+               pages.indices.contains(snap.focusPageIndex),
+               currentPageIndex != snap.focusPageIndex {
+                isSyncingPageIndexFromRestore = true
+                currentPageIndex = snap.focusPageIndex
+                isSyncingPageIndexFromRestore = false
             }
-            if isInitialResumeSession {
+            if isInitialResumeSession && alignedWithRealHeight {
                 isInitialResumeSession = false
                 presentResumePositionToastIfNeeded(pageIndex: alignedPageIndex, offsetRatio: alignedRatio)
             }
@@ -2649,7 +2918,7 @@ public struct ReaderView: View {
         }
     }
 
-    private func scheduleWebtoonProgressPersistFromLatestSnapshot() {
+    private func scheduleWebtoonProgressPersistFromLatestSnapshot(forceExact: Bool = false) {
         guard let snap = webtoonTracker.captureImmediateSnapshot(totalPages: pages.count) else {
             scheduleProgressPersist(
                 pageIndex: currentPageIndex,
@@ -2658,16 +2927,21 @@ public struct ReaderView: View {
             )
             return
         }
-        let ratioBucket = Int((snap.topPageOffsetRatio * 25.0).rounded(.down))
-        lastPersistedWebtoonBucket = "\(currentChapter.id)#\(snap.topAnchorPageIndex)#\(ratioBucket)#\(snap.isAtBottom ? 1 : 0)"
+        let ratioBucket = Int((snap.topPageOffsetRatio * 100.0).rounded(.down))
+        let bucketKey = "\(currentChapter.id)#\(snap.topAnchorPageIndex)#\(ratioBucket)#\(snap.isAtBottom ? 1 : 0)"
+        if !forceExact && bucketKey == lastPersistedWebtoonBucket {
+            return
+        }
+        lastPersistedWebtoonBucket = bucketKey
         scheduleProgressPersist(
             pageIndex: snap.topAnchorPageIndex,
             pageOffsetRatio: snap.topPageOffsetRatio,
-            isAtChapterBottom: snap.isAtBottom
+            isAtChapterBottom: snap.isAtBottom,
+            delayNanoseconds: forceExact ? 180_000_000 : 450_000_000
         )
     }
 
-    /// 退出、切话、退后台或锁屏瞬间同步落盘精确阅读进度（含防护：若尚未完成首屏恢复则保留原历史进度不被第 0 页覆盖）
+    /// 退出、切话、退后台或杀进程瞬间同步落盘精确阅读进度（含防护：若尚未完成首屏恢复或用户未手动滑过则保留原锚点）
     private func persistCurrentReadingProgressImmediately() {
         guard !pages.isEmpty else { return }
         progressPersistDebounceTask?.cancel()
@@ -2676,6 +2950,7 @@ public struct ReaderView: View {
         if activeLayoutMode == .verticalWebtoon && !isCompareMode {
             if isRestoringInitialPage {
                 let preservedIndex = min(max(pendingRestoreAnchorPageIndex ?? currentPageIndex, 0), pages.count - 1)
+                let preservedRatio = pendingRestoreOffsetRatio ?? 0.0
                 store.updateProgress(
                     manga: manga,
                     chapter: currentChapter,
@@ -2683,8 +2958,25 @@ public struct ReaderView: View {
                     totalPages: pages.count,
                     chapterIndex: currentChapterArrayIndex,
                     totalChapters: chapters.count,
-                    pageOffsetRatio: pendingRestoreOffsetRatio ?? 0.0,
-                    isAtChapterBottom: false
+                    pageOffsetRatio: preservedRatio,
+                    isAtChapterBottom: preservedRatio >= 0.995,
+                    flushImmediately: true
+                )
+                return
+            }
+
+            if let anchor = webtoonTracker.activeRestoreAnchor, !webtoonTracker.hasUserInteracted {
+                let preservedIndex = min(max(anchor.pageIndex, 0), pages.count - 1)
+                store.updateProgress(
+                    manga: manga,
+                    chapter: currentChapter,
+                    pageIndex: preservedIndex,
+                    totalPages: pages.count,
+                    chapterIndex: currentChapterArrayIndex,
+                    totalChapters: chapters.count,
+                    pageOffsetRatio: anchor.offsetRatio,
+                    isAtChapterBottom: anchor.offsetRatio >= 0.995,
+                    flushImmediately: true
                 )
                 return
             }
@@ -2698,7 +2990,8 @@ public struct ReaderView: View {
                     chapterIndex: currentChapterArrayIndex,
                     totalChapters: chapters.count,
                     pageOffsetRatio: snap.topPageOffsetRatio,
-                    isAtChapterBottom: snap.isAtBottom
+                    isAtChapterBottom: snap.isAtBottom,
+                    flushImmediately: true
                 )
             } else {
                 store.updateProgress(
@@ -2709,7 +3002,8 @@ public struct ReaderView: View {
                     chapterIndex: currentChapterArrayIndex,
                     totalChapters: chapters.count,
                     pageOffsetRatio: 0.0,
-                    isAtChapterBottom: false
+                    isAtChapterBottom: false,
+                    flushImmediately: true
                 )
             }
         } else {
@@ -2721,7 +3015,8 @@ public struct ReaderView: View {
                 chapterIndex: currentChapterArrayIndex,
                 totalChapters: chapters.count,
                 pageOffsetRatio: nil,
-                isAtChapterBottom: nil
+                isAtChapterBottom: nil,
+                flushImmediately: true
             )
         }
     }
@@ -2730,7 +3025,8 @@ public struct ReaderView: View {
     private func scheduleProgressPersist(
         pageIndex: Int,
         pageOffsetRatio: Double?,
-        isAtChapterBottom: Bool?
+        isAtChapterBottom: Bool?,
+        delayNanoseconds: UInt64 = 450_000_000
     ) {
         let chapterSnapshot = currentChapter
         let totalPagesSnapshot = pages.count
@@ -2740,7 +3036,7 @@ public struct ReaderView: View {
         progressPersistDebounceTask?.cancel()
         progressPersistDebounceTask = Task { @MainActor in
             do {
-                try await Task.sleep(nanoseconds: 450_000_000)
+                try await Task.sleep(nanoseconds: delayNanoseconds)
             } catch {
                 return
             }
@@ -2829,7 +3125,7 @@ public struct ReaderView: View {
         recordAnchor: Bool
     ) {
         guard pages.indices.contains(targetIndex) else { return }
-        webtoonTracker.clearDeferredTarget()
+        webtoonTracker.clearRestoreAnchor()
 
         if targetIndex == returnAnchorPageIndex && (targetOffsetRatio != nil || returnAnchorOffsetRatio == nil) {
             returnAnchorPageIndex = nil
@@ -2908,7 +3204,7 @@ public struct ReaderView: View {
             } else if let saved = store.progress(for: manga),
                       saved.chapterID == currentChapter.id,
                       saved.pageIndex == specified,
-                      !saved.isChapterFinished {
+                      (!saved.isChapterFinished || chapters.last?.id == currentChapter.id) {
                 targetOffsetRatio = saved.pageOffsetRatio
             } else {
                 targetOffsetRatio = nil
@@ -2918,7 +3214,7 @@ public struct ReaderView: View {
             self.initialSpecifiedPageOffsetRatio = nil
         } else if let saved = store.progress(for: manga),
                   saved.chapterID == currentChapter.id,
-                  !saved.isChapterFinished {
+                  (!saved.isChapterFinished || chapters.last?.id == currentChapter.id) {
             targetIndex = saved.pageIndex
             targetOffsetRatio = saved.pageOffsetRatio
             isResumingSavedPosition = (targetIndex > 0) || ((targetOffsetRatio ?? 0) > 0.02)
@@ -3005,7 +3301,7 @@ public struct ReaderView: View {
         let resolvedIndex = min(max(0, targetIndex), max(0, loadedPages.count - 1))
         let resolvedOffsetRatio: Double? = {
             guard let raw = targetOffsetRatio, raw.isFinite, raw > 0.001 else { return nil }
-            return min(max(raw, 0.0), 0.995)
+            return min(max(raw, 0.0), 1.0)
         }()
         let needsWebtoonRestore = (resolvedIndex > 0) || ((resolvedOffsetRatio ?? 0) > 0.005)
 
@@ -3017,8 +3313,12 @@ public struct ReaderView: View {
         self.isMaskingWebtoonRestore = needsWebtoonRestore && activeLayoutMode == .verticalWebtoon && !loadedPages.isEmpty
 
         if !loadedPages.isEmpty {
-            // 首帧前同步探测目标页及其邻近已缓存页面的 ImageIO 文件头宽高（< 0.4ms），确保第 0 帧即以真实长图高度定位
-            let warmStart = max(0, resolvedIndex - 1)
+            // 首帧前先从持久尺寸索引批量装载整话已知高宽比（纯内存 O(1) 极速，消除冷启动前方页面假高度顶偏）；
+            // 对目标页邻近缺失项再同步探测磁盘文件头宽高（< 1ms）
+            for idx in 0..<loadedPages.count {
+                _ = webtoonAspectCache.resolvedRatio(for: loadedPages[idx])
+            }
+            let warmStart = max(0, resolvedIndex - 2)
             let warmEnd = min(loadedPages.count - 1, resolvedIndex + 2)
             if warmStart <= warmEnd {
                 let priorityURLs = (warmStart...warmEnd).map { loadedPages[$0].imageURL }
@@ -3033,23 +3333,21 @@ public struct ReaderView: View {
                 OnlineImageLoader.shared.warmUpDiskCachedDimensions(for: pageURLs)
             }
 
-            let persistedOffsetForMode: Double? = (activeLayoutMode == .verticalWebtoon)
-                ? (resolvedOffsetRatio ?? 0.0)
-                : resolvedOffsetRatio
-            let persistedAtBottom: Bool? = (activeLayoutMode == .verticalWebtoon)
-                ? false
-                : nil
-
-            store.updateProgress(
-                manga: manga,
-                chapter: currentChapter,
-                pageIndex: resolvedIndex,
-                totalPages: loadedPages.count,
-                chapterIndex: currentChapterArrayIndex,
-                totalChapters: chapters.count,
-                pageOffsetRatio: persistedOffsetForMode,
-                isAtChapterBottom: persistedAtBottom
-            )
+            // 若即将恢复上次进度，暂不提前覆写磁盘中精确存档（特别是 isAtChapterBottom / 精确偏移）
+            if !needsWebtoonRestore {
+                let persistedOffsetForMode: Double? = (activeLayoutMode == .verticalWebtoon) ? 0.0 : nil
+                let persistedAtBottom: Bool? = (activeLayoutMode == .verticalWebtoon) ? false : nil
+                store.updateProgress(
+                    manga: manga,
+                    chapter: currentChapter,
+                    pageIndex: resolvedIndex,
+                    totalPages: loadedPages.count,
+                    chapterIndex: currentChapterArrayIndex,
+                    totalChapters: chapters.count,
+                    pageOffsetRatio: persistedOffsetForMode,
+                    isAtChapterBottom: persistedAtBottom
+                )
+            }
             let appStore = store
             syncPreloaderSettings()
             preloader.updateContext(
@@ -3067,7 +3365,7 @@ public struct ReaderView: View {
         }
     }
 
-    /// 条漫模式两阶段像素级无感恢复：先定位至目标长图，再按页内百分比精修底层 UIScrollView 纵向偏移
+    /// 条漫模式状态驱动持续锚点恢复：先挂载目标页，再挂起持久锚点锁实时抵抗上方页面增高顶偏直至完全落稳
     private func restoreWebtoonInitialPosition(proxy: ScrollViewProxy) {
         let target = min(max(0, pendingRestoreAnchorPageIndex ?? currentPageIndex), max(0, pages.count - 1))
         let ratio = pendingRestoreOffsetRatio ?? 0.0
@@ -3077,6 +3375,7 @@ public struct ReaderView: View {
             isInitialResumeSession = false
             isRestoringInitialPage = false
             isMaskingWebtoonRestore = false
+            webtoonTracker.clearRestoreAnchor()
             webtoonTracker.isSuppressed = false
             return
         }
@@ -3085,18 +3384,19 @@ public struct ReaderView: View {
         let shouldShowResumeToast = isInitialResumeSession
         webtoonTracker.isSuppressed = true
         webtoonTracker.prepareForRestore()
+        webtoonTracker.armRestoreAnchor(pageIndex: target, offsetRatio: ratio)
 
         Task { @MainActor in
             if target > 0 {
                 proxy.scrollTo(target, anchor: .top)
             }
-            try? await Task.sleep(nanoseconds: 35_000_000)
+            try? await Task.sleep(nanoseconds: 40_000_000)
             guard currentChapter.id == chapterIDSnapshot else { return }
 
             if target > 0 && !webtoonTracker.hasUserInteracted {
                 proxy.scrollTo(target, anchor: .top)
             }
-            try? await Task.sleep(nanoseconds: 45_000_000)
+            try? await Task.sleep(nanoseconds: 50_000_000)
             guard currentChapter.id == chapterIDSnapshot else { return }
 
             let targetHasRealHeight: Bool = {
@@ -3104,25 +3404,12 @@ public struct ReaderView: View {
                 return webtoonAspectCache.resolvedRatio(for: pages[target]) != nil
             }()
 
-            var alignedImmediately = true
-            if ratio > 0.005 && !webtoonTracker.hasUserInteracted {
-                if targetHasRealHeight {
-                    _ = webtoonTracker.applySubPageOffset(pageIndex: target, offsetRatio: ratio)
-                    try? await Task.sleep(nanoseconds: 50_000_000)
-                    guard currentChapter.id == chapterIDSnapshot else { return }
-                    if !webtoonTracker.hasUserInteracted {
-                        _ = webtoonTracker.applySubPageOffset(pageIndex: target, offsetRatio: ratio)
-                    }
-                    webtoonTracker.clearDeferredTarget()
-                } else {
-                    // 网络冷启动尚未拿到目标长图真实高度：先揭开遮罩展示加载态，待图片布局完成瞬间自动补齐
-                    alignedImmediately = false
-                    webtoonTracker.armDeferredTarget(pageIndex: target, offsetRatio: ratio)
-                }
-            } else {
-                webtoonTracker.clearDeferredTarget()
+            if !webtoonTracker.hasUserInteracted {
+                _ = webtoonTracker.applySubPageOffset(pageIndex: target, offsetRatio: ratio)
             }
 
+            // 注意：此处仅解除首屏等待与黑幕遮罩，并不清除 webtoonTracker.activeRestoreAnchor！
+            // 后续目标页真实高度落稳或上方前序页异步加载变高时，锚点锁会继续实时将其重钉回准确位置
             pendingRestoreAnchorPageIndex = nil
             pendingRestoreOffsetRatio = nil
             isRestoringInitialPage = false
@@ -3132,13 +3419,16 @@ public struct ReaderView: View {
                 isMaskingWebtoonRestore = false
             }
 
-            if alignedImmediately {
-                isInitialResumeSession = false
+            if targetHasRealHeight {
                 if let snap = webtoonTracker.captureImmediateSnapshot(totalPages: pages.count),
-                   pages.indices.contains(snap.focusPageIndex) {
+                   pages.indices.contains(snap.focusPageIndex),
+                   currentPageIndex != snap.focusPageIndex {
+                    isSyncingPageIndexFromRestore = true
                     currentPageIndex = snap.focusPageIndex
+                    isSyncingPageIndexFromRestore = false
                 }
-                if shouldShowResumeToast {
+                if isInitialResumeSession && shouldShowResumeToast {
+                    isInitialResumeSession = false
                     presentResumePositionToastIfNeeded(pageIndex: target, offsetRatio: ratio)
                 }
             }
@@ -3148,7 +3438,12 @@ public struct ReaderView: View {
     private func presentResumePositionToastIfNeeded(pageIndex: Int, offsetRatio: Double) {
         guard !pages.isEmpty, (pageIndex > 0 || offsetRatio > 0.02) else { return }
         let total = max(1, pages.count)
-        let pct = min(99, max(1, Int((((Double(pageIndex) + min(max(offsetRatio, 0), 0.99)) / Double(total)) * 100.0).rounded())))
+        let pct: Int
+        if pageIndex >= total - 1 && offsetRatio >= 0.995 {
+            pct = 100
+        } else {
+            pct = min(99, max(1, Int((((Double(pageIndex) + min(max(offsetRatio, 0), 0.99)) / Double(total)) * 100.0).rounded())))
+        }
         let label = "已续读至上次位置 · \(pct)%"
 
         resumeToastDismissTask?.cancel()
@@ -3319,6 +3614,32 @@ private struct VerticalMangaPageCell: View, Equatable {
     /// 沉浸模式且页间存在上下缝隙时，按可达原版 ShadowableView 参数为页面本体添加柔和上下投影；0 pt 无缝拼接时关闭以防接缝黑线
     private var shouldApplyImmersiveShadow: Bool {
         background == .immersive && pageSpacing > 0 && slot.displayImage != nil
+    }
+
+    private var expectedAnchorHeight: CGFloat? {
+        guard contentWidth > 0 else { return nil }
+        let scale = UIScreen.main.scale
+        if let displayImage = slot.displayImage, displayImage.size.width > 0 {
+            let lockedAspect = slot.lastMeasuredAspectRatio
+                ?? aspectCache.resolvedRatio(for: page)
+                ?? (displayImage.size.height / displayImage.size.width)
+            return WebtoonAspectRatioCache.alignedHeight(
+                contentWidth: contentWidth,
+                aspectRatio: lockedAspect,
+                scale: scale
+            )
+        }
+        if slot.errorMessage != nil {
+            return 260
+        }
+        if let ratio = slot.lastMeasuredAspectRatio ?? aspectCache.resolvedRatio(for: page), ratio > 0 {
+            return WebtoonAspectRatioCache.alignedHeight(
+                contentWidth: contentWidth,
+                aspectRatio: ratio,
+                scale: scale
+            )
+        }
+        return nil
     }
 
     var body: some View {
@@ -3503,6 +3824,7 @@ private struct VerticalMangaPageCell: View, Equatable {
                 hasResolvedImageRatio: slot.displayImage != nil
                     || slot.lastMeasuredAspectRatio != nil
                     || aspectCache.resolvedRatio(for: page) != nil,
+                expectedHeight: expectedAnchorHeight,
                 tracker: viewportTracker
             )
         )
@@ -3589,6 +3911,32 @@ private struct ReaderUpscalerSheet: View {
         let baseLeftIsNext = (layoutMode == .pagedRTL)
         let effectiveLeftIsNext = store.invertTapPageTurn ? !baseLeftIsNext : baseLeftIsNext
         return effectiveLeftIsNext ? "左→下一页 · 右→上一页" : "左→上一页 · 右→下一页"
+    }
+
+    private var expectedAnchorHeight: CGFloat? {
+        guard contentWidth > 0 else { return nil }
+        let scale = UIScreen.main.scale
+        if let displayImage = slot.displayImage, displayImage.size.width > 0 {
+            let lockedAspect = slot.lastMeasuredAspectRatio
+                ?? aspectCache.resolvedRatio(for: page)
+                ?? (displayImage.size.height / displayImage.size.width)
+            return WebtoonAspectRatioCache.alignedHeight(
+                contentWidth: contentWidth,
+                aspectRatio: lockedAspect,
+                scale: scale
+            )
+        }
+        if slot.errorMessage != nil {
+            return 260
+        }
+        if let ratio = slot.lastMeasuredAspectRatio ?? aspectCache.resolvedRatio(for: page), ratio > 0 {
+            return WebtoonAspectRatioCache.alignedHeight(
+                contentWidth: contentWidth,
+                aspectRatio: ratio,
+                scale: scale
+            )
+        }
+        return nil
     }
 
     var body: some View {

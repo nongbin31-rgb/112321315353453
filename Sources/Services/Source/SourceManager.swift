@@ -817,7 +817,7 @@ public final class AppStore: ObservableObject {
 
     /// 根据当前阅读进度解析续读目标：
     /// - 条漫支持透传长图内部归一化偏移比例 `pageOffsetRatio`；
-    /// - 仅当当前话真正读到底部（`isChapterFinished`）时才自动切入下一话，彻底避免最后一张超长图刚露头就跳话断片。
+    /// - 当前话读完且存在下一话时自动进入下一话首页；若已是最新一话并滑到底部，则停留在末尾位置不再重置回开头。
     public func resolveResumeTarget(
         for manga: Manga,
         fallbackManga: Manga? = nil,
@@ -830,7 +830,7 @@ public final class AppStore: ObservableObject {
         guard let currentProgress else {
             return ResumeReadingTarget(chapter: firstChapter, pageIndex: 0, pageOffsetRatio: nil)
         }
-        if allowRestartWhenCompleted && currentProgress.isCompleted {
+        if allowRestartWhenCompleted && currentProgress.isManuallyMarkedCompleted {
             return ResumeReadingTarget(chapter: firstChapter, pageIndex: 0, pageOffsetRatio: nil)
         }
         guard let matchIndex = chapters.firstIndex(where: { $0.id == currentProgress.chapterID }) else {
@@ -841,8 +841,12 @@ public final class AppStore: ObservableObject {
             if matchIndex + 1 < chapters.count {
                 return ResumeReadingTarget(chapter: chapters[matchIndex + 1], pageIndex: 0, pageOffsetRatio: nil)
             }
-            // 当前已是最新一话且已读到底部，从本话开头重新阅读，避免一进入就停在末尾空白区
-            return ResumeReadingTarget(chapter: chapters[matchIndex], pageIndex: 0, pageOffsetRatio: nil)
+            // 最新一话已读到底部且暂无下一话：下次继续阅读依然停在末尾位置
+            return ResumeReadingTarget(
+                chapter: chapters[matchIndex],
+                pageIndex: max(0, currentProgress.pageIndex),
+                pageOffsetRatio: currentProgress.pageOffsetRatio
+            )
         }
 
         return ResumeReadingTarget(
@@ -898,7 +902,8 @@ public final class AppStore: ObservableObject {
         chapterIndex: Int? = nil,
         totalChapters: Int? = nil,
         pageOffsetRatio: Double? = nil,
-        isAtChapterBottom: Bool? = nil
+        isAtChapterBottom: Bool? = nil,
+        flushImmediately: Bool = false
     ) {
         let existing = progressMap[manga.compositeKey]
         let resolvedTotalPages: Int?
@@ -932,6 +937,41 @@ public final class AppStore: ObservableObject {
             pageOffsetRatio: pageOffsetRatio,
             isAtChapterBottom: isAtChapterBottom
         )
+
+        if flushImmediately {
+            flushPersistenceSynchronously()
+        }
+    }
+
+    /// 在退后台、退出阅读器或即将杀进程前同步刷盘关键阅读进度与图片尺寸索引（带 UIBackgroundTask 保活）
+    public func flushPersistenceSynchronously() {
+        #if canImport(UIKit)
+        var bgTask: UIBackgroundTaskIdentifier = .invalid
+        bgTask = UIApplication.shared.beginBackgroundTask(withName: "KedaReadingProgressFlush") {
+            if bgTask != .invalid {
+                UIApplication.shared.endBackgroundTask(bgTask)
+                bgTask = .invalid
+            }
+        }
+        defer {
+            if bgTask != .invalid {
+                UIApplication.shared.endBackgroundTask(bgTask)
+                bgTask = .invalid
+            }
+        }
+        #endif
+
+        let progressSnapshot = progressMap
+        let historySnapshot = readingHistory
+        Self.persistenceQueue.sync {
+            if let data = try? JSONEncoder().encode(progressSnapshot) {
+                UserDefaults.standard.set(data, forKey: Keys.progress)
+            }
+            if let historyData = try? JSONEncoder().encode(historySnapshot) {
+                UserDefaults.standard.set(historyData, forKey: Keys.readingHistory)
+            }
+        }
+        OnlineImageLoader.shared.flushDimensionCacheSynchronously()
     }
 
     public func progress(for manga: Manga) -> ReadingProgress? {

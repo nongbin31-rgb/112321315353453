@@ -3,36 +3,145 @@ import Foundation
 import ImageIO
 import UIKit
 
-/// 轻量级线程安全图片尺寸注册表（仅占数 KB 内存，跨内存警告持久保留，消除条漫未上屏页面的高度跳变）
+/// 轻量级持久化图片尺寸注册表（仅占百余 KB，防抖/同步落盘保留，跨冷启动消除条漫未上屏页面的高度跳变）
 private final class SendableDimensionCache: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage: [String: CGSize] = [:]
-    private let maxEntries: Int
+    private struct Entry {
+        var width: Double
+        var height: Double
+        var updatedAt: TimeInterval
+    }
 
-    init(maxEntries: Int = 4096) {
+    private let lock = NSLock()
+    private var storage: [String: Entry] = [:]
+    private let maxEntries: Int
+    private let fileURL: URL
+    private let persistenceQueue = DispatchQueue(
+        label: "com.selfsigned.kedaonlinereader.dimensioncache.persistence",
+        qos: .utility
+    )
+    private var isDirty = false
+    private var pendingSaveWorkItem: DispatchWorkItem?
+
+    init(maxEntries: Int = 6000, fileURL: URL) {
         self.maxEntries = maxEntries
+        self.fileURL = fileURL
+        loadFromDisk()
     }
 
     func size(forKey key: String) -> CGSize? {
         lock.lock()
         let val = storage[key]
         lock.unlock()
-        return val
+        guard let val else { return nil }
+        return CGSize(width: val.width, height: val.height)
     }
 
     func record(_ size: CGSize, forKey key: String) {
         guard size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite else { return }
+        let w = Double(size.width)
+        let h = Double(size.height)
+        let now = Date().timeIntervalSince1970
+
         lock.lock()
-        if storage.count >= maxEntries && storage[key] == nil {
-            storage.removeAll(keepingCapacity: true)
+        if let existing = storage[key],
+           abs(existing.width - w) < 0.5,
+           abs(existing.height - h) < 0.5 {
+            // 尺寸未变化仅刷新时间，避免频繁重写磁盘索引
+            storage[key] = Entry(width: existing.width, height: existing.height, updatedAt: now)
+            lock.unlock()
+            return
         }
-        storage[key] = size
+
+        storage[key] = Entry(width: w, height: h, updatedAt: now)
+        if storage.count > maxEntries {
+            let removeCount = storage.count - Int(Double(maxEntries) * 0.85)
+            if removeCount > 0 {
+                let oldestKeys = storage
+                    .sorted { $0.value.updatedAt < $1.value.updatedAt }
+                    .prefix(removeCount)
+                    .map(\.key)
+                for oldKey in oldestKeys {
+                    storage.removeValue(forKey: oldKey)
+                }
+            }
+        }
+        isDirty = true
+        scheduleDebouncedSaveLocked()
         lock.unlock()
+    }
+
+    func flushSynchronously() {
+        lock.lock()
+        pendingSaveWorkItem?.cancel()
+        pendingSaveWorkItem = nil
+        let needsFlush = isDirty
+        let snapshot = needsFlush ? encodeSnapshotLocked() : nil
+        if needsFlush {
+            isDirty = false
+        }
+        lock.unlock()
+
+        if let data = snapshot {
+            try? FileManager.default.createDirectory(
+                at: fileURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try? data.write(to: fileURL, options: .atomic)
+        }
     }
 
     func removeAll() {
         lock.lock()
+        pendingSaveWorkItem?.cancel()
+        pendingSaveWorkItem = nil
         storage.removeAll()
+        isDirty = false
+        lock.unlock()
+        try? FileManager.default.removeItem(at: fileURL)
+    }
+
+    private func scheduleDebouncedSaveLocked() {
+        pendingSaveWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.flushSynchronously()
+        }
+        pendingSaveWorkItem = work
+        persistenceQueue.asyncAfter(deadline: .now() + 1.2, execute: work)
+    }
+
+    private func encodeSnapshotLocked() -> Data? {
+        var rawDict: [String: [Double]] = [:]
+        rawDict.reserveCapacity(storage.count)
+        for (key, entry) in storage {
+            rawDict[key] = [entry.width, entry.height, entry.updatedAt]
+        }
+        return try? PropertyListSerialization.data(
+            fromPropertyList: rawDict,
+            format: .binary,
+            options: 0
+        )
+    }
+
+    private func loadFromDisk() {
+        guard let data = try? Data(contentsOf: fileURL),
+              let plist = try? PropertyListSerialization.propertyList(
+                  from: data,
+                  options: [],
+                  format: nil
+              ) as? [String: [Double]] else {
+            return
+        }
+        var restored: [String: Entry] = [:]
+        restored.reserveCapacity(plist.count)
+        for (key, arr) in plist where arr.count >= 2 {
+            let w = arr[0]
+            let h = arr[1]
+            let ts = arr.count >= 3 ? arr[2] : 0
+            guard w > 0, h > 0, w.isFinite, h.isFinite else { continue }
+            restored[key] = Entry(width: w, height: h, updatedAt: ts)
+        }
+        lock.lock()
+        storage = restored
         lock.unlock()
     }
 }
@@ -158,7 +267,7 @@ public actor OnlineImageLoader {
         return SendableImageCache(countLimit: 40, totalCostLimit: limit)
     }()
 
-    private let dimensionCache = SendableDimensionCache(maxEntries: 4096)
+    private let dimensionCache: SendableDimensionCache
 
     private let diskDirectory: URL
     private let offlineImagesDirectory: URL
@@ -173,6 +282,16 @@ public actor OnlineImageLoader {
 
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? caches
+        var dimDir = appSupport.appendingPathComponent("OnlineMangaImages", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dimDir, withIntermediateDirectories: true)
+        var dimValues = URLResourceValues()
+        dimValues.isExcludedFromBackup = true
+        try? dimDir.setResourceValues(dimValues)
+        self.dimensionCache = SendableDimensionCache(
+            maxEntries: 6000,
+            fileURL: dimDir.appendingPathComponent("dimensions_v1.plist")
+        )
+
         var offlineDir = appSupport
             .appendingPathComponent("OfflineMangaDownloads", isDirectory: true)
             .appendingPathComponent("ImageStore", isDirectory: true)
@@ -405,12 +524,18 @@ public actor OnlineImageLoader {
         return nil
     }
 
-    /// 后台批量探测已落盘（离线下载 / 临时磁盘缓存）图片的真实像素宽高（仅读 ImageIO 文件头，零位图解码开销）
+    /// 后台批量探测已落盘（离线下载 / 临时磁盘缓存 / 本地压缩包与 PDF）图片的真实像素宽高（仅读文件头，零位图解码开销）
     public nonisolated func warmUpDiskCachedDimensions(for urls: [String]) {
         for rawURL in urls {
             if Task.isCancelled { return }
             let identityKey = normalizedCacheKey(for: rawURL)
             if dimensionCache.size(forKey: identityKey) != nil {
+                continue
+            }
+            if rawURL.hasPrefix("localmanga://") {
+                if let probed = LocalMangaLibraryManager.shared.probeImageSize(for: rawURL) {
+                    dimensionCache.record(probed, forKey: identityKey)
+                }
                 continue
             }
             guard let fileURL = cachedDiskFileURL(for: rawURL),
@@ -421,10 +546,32 @@ public actor OnlineImageLoader {
         }
     }
 
+    /// 同步立即将已收集的页面尺寸索引落盘（供退后台、退出阅读器或杀进程保活调用）
+    public nonisolated func flushDimensionCacheSynchronously() {
+        dimensionCache.flushSynchronously()
+    }
+
+    public nonisolated static func probeImageHeaderSize(from data: Data) -> CGSize? {
+        let options: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithData(data as CFData, options as CFDictionary) else {
+            return nil
+        }
+        return extractOrientedSize(from: source, options: options)
+    }
+
     private nonisolated static func probeImageHeaderSize(at fileURL: URL) -> CGSize? {
         let options: [CFString: Any] = [kCGImageSourceShouldCache: false]
-        guard let source = CGImageSourceCreateWithURL(fileURL as CFURL, options as CFDictionary),
-              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, options as CFDictionary) as? [CFString: Any],
+        guard let source = CGImageSourceCreateWithURL(fileURL as CFURL, options as CFDictionary) else {
+            return nil
+        }
+        return extractOrientedSize(from: source, options: options)
+    }
+
+    private nonisolated static func extractOrientedSize(
+        from source: CGImageSource,
+        options: [CFString: Any]
+    ) -> CGSize? {
+        guard let props = CGImageSourceCopyPropertiesAtIndex(source, 0, options as CFDictionary) as? [CFString: Any],
               let w = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
               let h = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue,
               w > 0, h > 0 else {
