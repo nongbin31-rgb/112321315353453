@@ -616,7 +616,8 @@ public final class ReaderPreloadCoordinator: ObservableObject {
                     pageKey: nextPage.imageURL,
                     config: upscalerSnapshot,
                     isEnabled: true,
-                    priority: 10
+                    priority: 10,
+                    allowZeroDecodePreload: !filterSnapshot.hasActiveFilters && upscalerSnapshot.model == .remotePC
                 )
                 guard !Task.isCancelled else { return }
 

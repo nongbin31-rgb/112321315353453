@@ -85,7 +85,7 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
 
     private let session: URLSession = {
         let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 15.0
+        cfg.timeoutIntervalForRequest = 60.0
         cfg.timeoutIntervalForResource = 90.0
         cfg.httpMaximumConnectionsPerHost = 6
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -107,8 +107,16 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
         pageKey: String,
         config: ImageUpscalerConfig,
         priority: Int = 0,
+        oversizePixelCostThreshold: Int? = nil,
+        shouldDecodeOversize: (@Sendable () -> Bool)? = nil,
         progress: (@Sendable (String) -> Void)? = nil
-    ) async throws -> (image: UIImage, appliedModel: ImageUpscalerModel, notice: String?, rawEncodedData: Data?) {
+    ) async throws -> (
+        image: UIImage,
+        appliedModel: ImageUpscalerModel,
+        notice: String?,
+        rawEncodedData: Data?,
+        didSkipDecode: Bool
+    ) {
         try Task.checkCancellation()
 
         let origSize = Self.pixelDimensions(of: image)
@@ -146,12 +154,13 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
         let endpoint = RemotePCUpscalerRegistrySnapshot.endpointConfig()
         guard endpoint.isConfigured else {
             if !isBackgroundPreload && config.remotePC.offlineFallback == .fallbackLocalEngine {
-                return try await runLocalFallback(
+                let fb = try await runLocalFallback(
                     image: image,
                     bypassSizeLimit: config.bypassSizeLimit,
                     reason: "未配置电脑地址",
                     progress: progress
                 )
+                return (fb.image, fb.appliedModel, fb.notice, fb.rawEncodedData, false)
             }
             throw RemotePCUpscalerError.notConfigured
         }
@@ -159,12 +168,13 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
         // 若刚刚发现电脑关机/失联且处于冷却期：前台按偏好零等待切端侧，后台预载直接暂停不耗手机算力
         if RemotePCUpscalerRegistrySnapshot.isInOfflineCooldown() {
             if !isBackgroundPreload && config.remotePC.offlineFallback == .fallbackLocalEngine {
-                return try await runLocalFallback(
+                let fb = try await runLocalFallback(
                     image: image,
                     bypassSizeLimit: config.bypassSizeLimit,
                     reason: "电脑离线，已启用端侧替补",
                     progress: progress
                 )
+                return (fb.image, fb.appliedModel, fb.notice, fb.rawEncodedData, false)
             }
             throw RemotePCUpscalerError.offline("电脑处于离线冷却期")
         }
@@ -177,20 +187,32 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
             // Mode A：同机 WebDAV 硬盘零上行直读（仅传路径 + ZIP 条目名）
             if WebDAVURLCodec.isWebDAVURL(pageKey),
                RemotePCUpscalerRegistrySnapshot.isDavRootLikelyConfigured(),
-               let davPayload = Self.buildDavPayload(
+               Self.buildDavPayload(
                    pageKey: pageKey,
                    config: config,
                    priority: priority,
                    maxLongEdge: maxLongEdge,
-                   maxPixels: maxPixels
-               ) {
+                   maxPixels: maxPixels,
+                   resolvedFormat: Self.resolvedOutputFormat(config.remotePC.outputFormat, isPublic: false)
+               ) != nil {
                 let (davData, davResp, usedPub) = try await requestWithFailover(
                     endpoint: endpoint,
                     path: "/v1/upscale-dav",
                     method: "POST",
                     headers: ["Content-Type": "application/json; charset=utf-8"],
-                    body: davPayload,
-                    timeout: 90.0
+                    body: nil,
+                    timeout: 90.0,
+                    bodyProvider: { isPublic in
+                        let fmt = Self.resolvedOutputFormat(config.remotePC.outputFormat, isPublic: isPublic)
+                        return Self.buildDavPayload(
+                            pageKey: pageKey,
+                            config: config,
+                            priority: priority,
+                            maxLongEdge: maxLongEdge,
+                            maxPixels: maxPixels,
+                            resolvedFormat: fmt
+                        )
+                    }
                 )
                 if davResp.statusCode == 200 {
                     responsePair = (davData, davResp, usedPub)
@@ -225,6 +247,19 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
             try Task.checkCancellation()
             RemotePCUpscalerRegistrySnapshot.clearOfflineCooldown()
 
+            let notice = Self.formatCompletionNotice(http: responsePair.http, usedPublic: responsePair.usedPublic)
+
+            // 后台纯预载且结果体积超过手机内存 L1 单图上限时，直接跳过百兆位图解码，由管线零重编码直接落盘
+            if isBackgroundPreload,
+               let threshold = oversizePixelCostThreshold,
+               shouldDecodeOversize?() != true,
+               let probed = OnlineImageLoader.probeImageHeaderSize(from: responsePair.data) {
+                let estimatedRGBA = Int(probed.width * probed.height * 4)
+                if estimatedRGBA > threshold {
+                    return (image, .remotePC, notice, responsePair.data, true)
+                }
+            }
+
             let decoded: UIImage? = await Task.detached(priority: .userInitiated) {
                 autoreleasepool {
                     guard let img = UIImage(data: responsePair.data) else { return nil }
@@ -237,8 +272,7 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
                 throw RemotePCUpscalerError.invalidImageResponse
             }
 
-            let notice = Self.formatCompletionNotice(http: responsePair.http, usedPublic: responsePair.usedPublic)
-            return (finalImage, .remotePC, notice, responsePair.data)
+            return (finalImage, .remotePC, notice, responsePair.data, false)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -246,12 +280,13 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
             if Self.isConnectivityError(error) {
                 RemotePCUpscalerRegistrySnapshot.recordOfflineFailure(threshold: 2, cooldownSeconds: 10.0)
                 if !isBackgroundPreload && config.remotePC.offlineFallback == .fallbackLocalEngine {
-                    return try await runLocalFallback(
+                    let fb = try await runLocalFallback(
                         image: image,
                         bypassSizeLimit: config.bypassSizeLimit,
                         reason: "电脑未开机/断连，已切端侧",
                         progress: progress
                     )
+                    return (fb.image, fb.appliedModel, fb.notice, fb.rawEncodedData, false)
                 }
             }
             throw error
@@ -322,12 +357,11 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
 
         try Task.checkCancellation()
 
-        var headers: [String: String] = [
+        var baseHeaders: [String: String] = [
             "Content-Type": "application/octet-stream",
             "X-Priority": String(priority),
             "X-Auto-Route-BW": config.remotePC.autoRouteBW ? "1" : "0",
             "X-Ink-Enhance": config.remotePC.inkEnhance ? "1" : "0",
-            "X-Output-Format": config.remotePC.outputFormat.rawValue,
             "X-Output-Quality": String(config.remotePC.outputQuality),
             "X-Max-Long-Edge": String(maxLongEdge),
             "X-Max-Pixels": String(maxPixels),
@@ -336,20 +370,25 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
         ]
         if let encodedModel = config.remotePC.modelID.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
            !config.remotePC.modelID.isEmpty {
-            headers["X-Model-Id"] = encodedModel
+            baseHeaders["X-Model-Id"] = encodedModel
         }
         if let encodedBW = config.remotePC.bwModelID.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
            !config.remotePC.bwModelID.isEmpty {
-            headers["X-BW-Model-Id"] = encodedBW
+            baseHeaders["X-BW-Model-Id"] = encodedBW
         }
 
         let (data, resp, usedPublic) = try await requestWithFailover(
             endpoint: endpoint,
             path: "/v1/upscale",
             method: "POST",
-            headers: headers,
+            headers: baseHeaders,
             body: uploadBytes,
-            timeout: 90.0
+            timeout: 90.0,
+            headersProvider: { isPublic in
+                var h = baseHeaders
+                h["X-Output-Format"] = Self.resolvedOutputFormat(config.remotePC.outputFormat, isPublic: isPublic)
+                return h
+            }
         )
         if !(200...299).contains(resp.statusCode) {
             try Self.throwForUnexpectedHTTP(statusCode: resp.statusCode, data: data)
@@ -357,12 +396,24 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
         return (data, resp, usedPublic)
     }
 
+    private static func resolvedOutputFormat(_ format: RemotePCOutputFormat, isPublic: Bool) -> String {
+        switch format {
+        case .auto:
+            return isPublic ? "webp" : "jpeg"
+        case .webp:
+            return "webp"
+        case .jpeg:
+            return "jpeg"
+        }
+    }
+
     private static func buildDavPayload(
         pageKey: String,
         config: ImageUpscalerConfig,
         priority: Int,
         maxLongEdge: Int,
-        maxPixels: Int
+        maxPixels: Int,
+        resolvedFormat: String
     ) -> Data? {
         var remotePath: String?
         var zipEntry: String?
@@ -385,7 +436,7 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
             "bwModel": config.remotePC.bwModelID,
             "autoRouteBW": config.remotePC.autoRouteBW,
             "inkEnhance": config.remotePC.inkEnhance,
-            "format": config.remotePC.outputFormat.rawValue,
+            "format": resolvedFormat,
             "quality": config.remotePC.outputQuality,
             "maxLongEdge": maxLongEdge,
             "maxPixels": maxPixels,
@@ -407,7 +458,9 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
         method: String,
         headers: [String: String],
         body: Data?,
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        headersProvider: ((_ isPublic: Bool) -> [String: String])? = nil,
+        bodyProvider: ((_ isPublic: Bool) -> Data?)? = nil
     ) async throws -> (Data, HTTPURLResponse, Bool) {
         let primary = endpoint.primaryBaseURLString
         let publicAddr = endpoint.publicBaseURLString
@@ -441,8 +494,9 @@ public final class RemotePCUpscalerService: @unchecked Sendable {
             var req = URLRequest(url: url)
             req.httpMethod = method
             req.timeoutInterval = timeout
-            req.httpBody = body
-            for (k, v) in headers {
+            req.httpBody = bodyProvider?(candidate.isPublic) ?? body
+            let resolvedHeaders = headersProvider?(candidate.isPublic) ?? headers
+            for (k, v) in resolvedHeaders {
                 req.setValue(v, forHTTPHeaderField: k)
             }
             let trimmedToken = endpoint.token.trimmingCharacters(in: .whitespacesAndNewlines)

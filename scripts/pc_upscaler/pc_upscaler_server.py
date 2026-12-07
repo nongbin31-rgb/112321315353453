@@ -69,7 +69,7 @@ except Exception:
     HAS_SPANDREL = False
 
 
-SERVER_VERSION = "1.1.0"
+SERVER_VERSION = "1.2.0"
 MODEL_EXTENSIONS = {".pth", ".pt", ".safetensors", ".ckpt"}
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}
 DEFAULT_CONFIG_PATH = Path(__file__).with_name("config.json")
@@ -195,6 +195,8 @@ def encode_rgb_to_bytes(
 ) -> Tuple[bytes, str]:
     """Encodes HxWx3 uint8 RGB array to compressed WebP/JPEG/PNG bytes with minimal CPU latency."""
     fmt_clean = (fmt or "webp").strip().lower()
+    if fmt_clean == "auto":
+        fmt_clean = "jpeg"
     quality_clamped = max(40, min(100, int(quality)))
 
     # Pillow C extensions avoid BGR copy and achieve fastest JPEG/WebP encoding on Windows
@@ -569,6 +571,7 @@ class LoadedModelBundle:
         use_autocast: bool,
         use_channels_last: bool,
         window_size: int,
+        param_count: int = 0,
     ):
         self.entry = entry
         self.model = model
@@ -579,6 +582,7 @@ class LoadedModelBundle:
         self.use_autocast = use_autocast
         self.use_channels_last = use_channels_last
         self.window_size = window_size
+        self.param_count = param_count
 
 
 class VRAMModelPool:
@@ -665,8 +669,10 @@ class VRAMModelPool:
             entry.runtime_verified = True
 
         model = desc.model.eval()
+        param_count = 0
         for p in model.parameters():
             p.requires_grad_(False)
+            param_count += p.numel()
 
         want_fp16 = (
             self.device.type == "cuda"
@@ -727,6 +733,7 @@ class VRAMModelPool:
             use_autocast=use_autocast,
             use_channels_last=use_channels_last,
             window_size=window_size,
+            param_count=param_count,
         )
 
         with self._lock:
@@ -835,9 +842,16 @@ class UpscaleEngine:
             return min(base_tile, safe_cap), 0, 1
 
         if bundle.scale >= 4:
-            # 4x RRDB / ESRGAN peaks >2GB at 512px and triggers slow Windows WDDM Shared GPU Memory paging.
-            # At 256px (FP16 ~527MB peak) with batch=2 it stays well inside dedicated VRAM while lifting utilization.
             base_tile = int(self.cfg.get("cnnTileSize", 384))
+            is_lightweight_4x = (bundle.param_count > 0 and bundle.param_count <= 8_000_000) or (
+                "6b" in bundle.entry.name.lower() or "compact" in arch_lower or "span" in arch_lower
+            )
+            if is_lightweight_4x and (bundle.is_fp16 or bundle.use_autocast):
+                if free_mb >= 6500:
+                    return max(base_tile, 448), 0, min(cfg_batch, 3)
+                if free_mb >= 4500:
+                    return max(base_tile, 384), 0, min(cfg_batch, 2)
+            # Heavy 4x RRDB / ESRGAN peaks >2GB at 512px; keep conservative bounds on shared desktop VRAM
             safe_cap = 320 if (free_mb >= 7500 and (bundle.is_fp16 or bundle.use_autocast)) else 256
             batch = min(cfg_batch, 2) if (free_mb >= 5500 and (bundle.is_fp16 or bundle.use_autocast)) else 1
             return min(base_tile, safe_cap), 0, batch
@@ -948,7 +962,12 @@ class UpscaleEngine:
                     tile = max(128, tile // 2)
                     print(f"[Warn] CUDA OOM, backing off tile size to {tile}")
 
-    def _forward_padded(self, bundle: LoadedModelBundle, tensor: torch.Tensor) -> torch.Tensor:
+    def _forward_padded(
+        self,
+        bundle: LoadedModelBundle,
+        tensor: torch.Tensor,
+        check_nan: bool = True,
+    ) -> torch.Tensor:
         _, _, h, w = tensor.shape
         mod = max(4, bundle.window_size)
         pad_h = (mod - h % mod) % mod
@@ -968,7 +987,7 @@ class UpscaleEngine:
             out = bundle.model(x)
         if bundle.use_channels_last:
             out = out.contiguous()
-        if torch.isnan(out).any():
+        if check_nan and (bundle.is_fp16 or bundle.use_autocast) and torch.isnan(out).any():
             raise RuntimeError("NaN detected in FP16 model output")
         return out[:, :, : h * bundle.scale, : w * bundle.scale].clamp_(0.0, 1.0)
 
@@ -994,8 +1013,13 @@ class UpscaleEngine:
         xs = self._tile_starts(w, tile, stride)
         ys = self._tile_starts(h, tile, stride)
 
-        acc = torch.zeros((b, out_ch, h * scale, w * scale), dtype=torch.float32, device=tensor.device)
-        weight_acc = torch.zeros((b, 1, h * scale, w * scale), dtype=torch.float32, device=tensor.device)
+        acc_dtype = (
+            torch.float16
+            if (tensor.device.type == "cuda" and (bundle.is_fp16 or bundle.use_autocast))
+            else torch.float32
+        )
+        acc = torch.zeros((b, out_ch, h * scale, w * scale), dtype=acc_dtype, device=tensor.device)
+        weight_acc = torch.zeros((b, 1, h * scale, w * scale), dtype=acc_dtype, device=tensor.device)
 
         # Group equal-sized tiles into micro-batches to keep RTX Tensor Cores saturated
         grouped: "OrderedDict[Tuple[int, int], List[Tuple[int, int, int, int]]]" = OrderedDict()
@@ -1013,10 +1037,10 @@ class UpscaleEngine:
                 chunk = coords_list[idx : idx + eff_batch]
                 if len(chunk) == 1:
                     y0, y1, x0, x1 = chunk[0]
-                    out_batch = self._forward_padded(bundle, tensor[:, :, y0:y1, x0:x1]).float()
+                    out_batch = self._forward_padded(bundle, tensor[:, :, y0:y1, x0:x1], check_nan=False).to(acc_dtype)
                 else:
                     patches = [tensor[:, :, y0:y1, x0:x1] for (y0, y1, x0, x1) in chunk]
-                    out_batch = self._forward_padded(bundle, torch.cat(patches, dim=0)).float()
+                    out_batch = self._forward_padded(bundle, torch.cat(patches, dim=0), check_nan=False).to(acc_dtype)
 
                 for item_i, (y0, y1, x0, x1) in enumerate(chunk):
                     out_patch = out_batch[item_i : item_i + 1]
@@ -1030,11 +1054,15 @@ class UpscaleEngine:
                         has_top=(y0 > 0),
                         has_bottom=(y1 < h),
                         device=tensor.device,
+                        dtype=acc_dtype,
                     )
                     acc[:, :, y0 * scale : y1 * scale, x0 * scale : x1 * scale] += out_patch * w_mask
                     weight_acc[:, :, y0 * scale : y1 * scale, x0 * scale : x1 * scale] += w_mask
 
-        merged = acc / weight_acc.clamp_min_(1e-6)
+        min_w = 1e-4 if acc_dtype == torch.float16 else 1e-6
+        merged = acc / weight_acc.clamp_min_(min_w)
+        if (bundle.is_fp16 or bundle.use_autocast) and torch.isnan(merged).any():
+            raise RuntimeError("NaN detected in FP16 tiled model output")
         return merged.clamp_(0.0, 1.0)
 
     @staticmethod
@@ -1061,19 +1089,20 @@ class UpscaleEngine:
         has_top: bool,
         has_bottom: bool,
         device: torch.device,
+        dtype: torch.dtype = torch.float32,
     ) -> torch.Tensor:
         f = min(feather, oh // 3, ow // 3)
-        cache_key = (oh, ow, f if f > 1 else 0, has_left, has_right, has_top, has_bottom, str(device))
+        cache_key = (oh, ow, f if f > 1 else 0, has_left, has_right, has_top, has_bottom, str(device), str(dtype))
         with self._mask_lock:
             cached = self._mask_cache.get(cache_key)
             if cached is not None:
                 self._mask_cache.move_to_end(cache_key)
                 return cached
 
-        wy = torch.ones(oh, dtype=torch.float32, device=device)
-        wx = torch.ones(ow, dtype=torch.float32, device=device)
+        wy = torch.ones(oh, dtype=dtype, device=device)
+        wx = torch.ones(ow, dtype=dtype, device=device)
         if f > 1:
-            ramp = torch.linspace(0.05, 1.0, steps=f, dtype=torch.float32, device=device)
+            ramp = torch.linspace(0.05, 1.0, steps=f, dtype=dtype, device=device)
             if has_top:
                 wy[:f] = ramp
             if has_bottom:
@@ -1282,6 +1311,9 @@ class PriorityJob:
         self.max_long_edge = max_long_edge
         self.max_pixels = max_pixels
         self.strip_protect = strip_protect
+        self.enqueued_at = time.perf_counter()
+        self.gpu_ms = 0
+        self.queue_ms = 0
         self.done_event = threading.Event()
         self.result: Optional[Tuple[np.ndarray, int, bool]] = None
         self.error: Optional[Exception] = None
@@ -1325,6 +1357,11 @@ class InferenceWorkerCoordinator:
         self._heap: List[PriorityJob] = []
         self._seq = 0
         self._stopped = False
+        self._result_cache_lock = threading.Lock()
+        self._result_cache: "OrderedDict[str, Tuple[bytes, str, Dict[str, str]]]" = OrderedDict()
+        self._result_cache_bytes = 0
+        self._max_result_cache_items = 12
+        self._max_result_cache_bytes = 48 * 1024 * 1024
         self._worker = threading.Thread(target=self._run_loop, name="GPUInferenceWorker", daemon=True)
         self._worker.start()
 
@@ -1332,6 +1369,49 @@ class InferenceWorkerCoordinator:
     def queue_depth(self) -> int:
         with self._lock:
             return len(self._heap)
+
+    def _build_result_cache_key(self, raw_bytes: bytes, params: Dict[str, Any]) -> str:
+        digest = hashlib.sha1(raw_bytes).hexdigest()
+        return (
+            f"{digest}|{params.get('model','')}|{params.get('bwModel','')}|"
+            f"{int(bool(params.get('autoRouteBW', False)))}|{int(bool(params.get('inkEnhance', False)))}|"
+            f"{str(params.get('scaleMode', 'native')).strip().lower()}|"
+            f"{str(params.get('format', 'webp')).strip().lower()}|{int(params.get('quality', 90))}|"
+            f"{int(params.get('maxLongEdge', 4096))}|{int(params.get('maxPixels', 32000000))}|"
+            f"{int(bool(params.get('stripProtect', True)))}"
+        )
+
+    def _get_cached_result(self, key: str) -> Optional[Tuple[bytes, str, Dict[str, str]]]:
+        with self._result_cache_lock:
+            item = self._result_cache.get(key)
+            if item is not None:
+                self._result_cache.move_to_end(key)
+                encoded, mime_type, headers = item
+                return encoded, mime_type, dict(headers)
+        return None
+
+    def _store_cached_result(
+        self,
+        key: str,
+        encoded: bytes,
+        mime_type: str,
+        headers: Dict[str, str],
+    ) -> None:
+        size = len(encoded)
+        if size <= 0 or size > 16 * 1024 * 1024:
+            return
+        with self._result_cache_lock:
+            old = self._result_cache.pop(key, None)
+            if old is not None:
+                self._result_cache_bytes -= len(old[0])
+            while (
+                len(self._result_cache) >= self._max_result_cache_items
+                or (self._result_cache_bytes + size) > self._max_result_cache_bytes
+            ) and self._result_cache:
+                _, evicted = self._result_cache.popitem(last=False)
+                self._result_cache_bytes -= len(evicted[0])
+            self._result_cache[key] = (encoded, mime_type, dict(headers))
+            self._result_cache_bytes += size
 
     def submit(
         self,
@@ -1341,7 +1421,18 @@ class InferenceWorkerCoordinator:
         client_sock: Optional[socket.socket],
         timeout_sec: float = 90.0,
     ) -> Tuple[bytes, str, Dict[str, str]]:
-        t0 = time.time()
+        t0 = time.perf_counter()
+        cache_key = self._build_result_cache_key(raw_bytes, params)
+        cached = self._get_cached_result(cache_key)
+        if cached is not None:
+            enc_c, mime_c, hdr_c = cached
+            hdr_c["X-Cache-Hit"] = "1"
+            hdr_c["X-Queue-Ms"] = "0"
+            hdr_c["X-GPU-Ms"] = "0"
+            hdr_c["X-Encode-Ms"] = "0"
+            hdr_c["X-Inference-Ms"] = "0"
+            return enc_c, mime_c, hdr_c
+
         rgb = decode_image_bytes_to_rgb(raw_bytes)
         orig_h, orig_w = rgb.shape[:2]
 
@@ -1402,20 +1493,28 @@ class InferenceWorkerCoordinator:
         if job.is_client_disconnected():
             raise ClientDisconnectedError("Client disconnected before HTTP response encode")
 
-        out_h, out_w = out_rgb.shape[:2]
+        t_enc0 = time.perf_counter()
         encoded, mime_type = encode_rgb_to_bytes(out_rgb, fmt=out_format, quality=quality)
+        enc_ms = int((time.perf_counter() - t_enc0) * 1000)
 
-        elapsed_ms = int((time.time() - t0) * 1000)
+        out_h, out_w = out_rgb.shape[:2]
+        elapsed_ms = int((time.perf_counter() - t0) * 1000)
         headers = {
             "X-Inference-Ms": str(elapsed_ms),
+            "X-Queue-Ms": str(job.queue_ms),
+            "X-GPU-Ms": str(job.gpu_ms),
+            "X-Encode-Ms": str(enc_ms),
+            "X-Cache-Hit": "0",
             "X-Applied-Model": urllib.parse.quote(chosen_entry.name),
             "X-Applied-Scale": str(effective_scale),
             "X-Scale-Mode": scale_mode,
             "X-Original-Size": f"{orig_w}x{orig_h}",
             "X-Output-Size": f"{out_w}x{out_h}",
+            "X-Output-Mime": mime_type,
             "X-Routed-BW": "1" if is_bw else "0",
             "X-Clamped-Output": "1" if clamped else "0",
         }
+        self._store_cached_result(cache_key, encoded, mime_type, headers)
         return encoded, mime_type, headers
 
     def _run_loop(self) -> None:
@@ -1427,11 +1526,13 @@ class InferenceWorkerCoordinator:
                     return
                 job = heapq.heappop(self._heap)
 
+            job.queue_ms = int((time.perf_counter() - job.enqueued_at) * 1000)
             if job.is_client_disconnected():
                 job.error = ClientDisconnectedError("Client cancelled/disconnected before GPU start")
                 job.done_event.set()
                 continue
 
+            t_gpu0 = time.perf_counter()
             try:
                 job.result = self.engine.infer(
                     job.infer_input,
@@ -1453,6 +1554,7 @@ class InferenceWorkerCoordinator:
                     traceback.print_exc()
                     job.error = exc
             finally:
+                job.gpu_ms = int((time.perf_counter() - t_gpu0) * 1000)
                 job.done_event.set()
 
 
@@ -1493,8 +1595,18 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
 class UpscalerHTTPHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = f"KedaPCUpscaler/{SERVER_VERSION}"
+    disable_nagle_algorithm = True
+    wbufsize = 256 * 1024
 
     state: AppRuntimeState  # Injected via subclass/attribute
+
+    def setup(self) -> None:
+        super().setup()
+        try:
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1024 * 1024)
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024 * 1024)
+        except Exception:
+            pass
 
     def log_message(self, format: str, *args: Any) -> None:
         msg = format % args
@@ -1696,6 +1808,41 @@ class UpscalerHTTPHandler(BaseHTTPRequestHandler):
             "models": models,
         })
 
+    def _send_upscale_response(
+        self,
+        role: str,
+        kind: str,
+        encoded: bytes,
+        mime_type: str,
+        extra_headers: Dict[str, str],
+    ) -> None:
+        t_send0 = time.perf_counter()
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", mime_type)
+        self.send_header("Content-Length", str(len(encoded)))
+        for k, v in extra_headers.items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(encoded)
+        self.wfile.flush()
+        send_ms = int((time.perf_counter() - t_send0) * 1000)
+
+        model_disp = urllib.parse.unquote(extra_headers.get("X-Applied-Model", ""))
+        scale_disp = extra_headers.get("X-Scale-Mode", "native")
+        q_ms = int(extra_headers.get("X-Queue-Ms", "0") or 0)
+        gpu_ms = int(extra_headers.get("X-GPU-Ms", "0") or 0)
+        enc_ms = int(extra_headers.get("X-Encode-Ms", "0") or 0)
+        total_ms = int(extra_headers.get("X-Inference-Ms", "0") or 0) + send_ms
+        size_mb = len(encoded) / (1024.0 * 1024.0)
+        fmt_tag = mime_type.split("/")[-1]
+        hit_tag = " [CACHE-HIT]" if extra_headers.get("X-Cache-Hit") == "1" else ""
+        print(
+            f"[GPU] [{role}]{hit_tag} {kind} {extra_headers.get('X-Original-Size', '?')} -> "
+            f"{extra_headers.get('X-Output-Size', '?')} ({scale_disp}) | {model_disp} | "
+            f"total={total_ms}ms (q={q_ms} gpu={gpu_ms} enc={enc_ms} send={send_ms}) | {size_mb:.2f}MB {fmt_tag}",
+            flush=True,
+        )
+
     def _handle_upscale_bytes(self, query_str: str) -> None:
         try:
             raw_bytes = self._read_body()
@@ -1731,21 +1878,8 @@ class UpscalerHTTPHandler(BaseHTTPRequestHandler):
                 priority=priority,
                 client_sock=self.connection,
             )
-            self.send_response(HTTPStatus.OK)
-            self.send_header("Content-Type", mime_type)
-            self.send_header("Content-Length", str(len(encoded)))
-            for k, v in extra_headers.items():
-                self.send_header(k, v)
-            self.end_headers()
-            self.wfile.write(encoded)
             role = "PRELOAD" if priority > 0 else "CURRENT"
-            model_disp = urllib.parse.unquote(extra_headers.get("X-Applied-Model", ""))
-            scale_disp = extra_headers.get("X-Scale-Mode", "native")
-            print(
-                f"[GPU] [{role}] upload {extra_headers.get('X-Original-Size', '?')} -> "
-                f"{extra_headers.get('X-Output-Size', '?')} ({scale_disp}) | {model_disp} | {extra_headers.get('X-Inference-Ms', '?')}ms",
-                flush=True,
-            )
+            self._send_upscale_response(role, "upload", encoded, mime_type, extra_headers)
         except Exception as exc:
             if is_client_disconnect_exc(exc):
                 return
@@ -1799,22 +1933,9 @@ class UpscalerHTTPHandler(BaseHTTPRequestHandler):
                 priority=priority,
                 client_sock=self.connection,
             )
-            self.send_response(HTTPStatus.OK)
-            self.send_header("Content-Type", mime_type)
-            self.send_header("Content-Length", str(len(encoded)))
             extra_headers["X-Direct-Disk-Read"] = "1"
-            for k, v in extra_headers.items():
-                self.send_header(k, v)
-            self.end_headers()
-            self.wfile.write(encoded)
             role = "PRELOAD" if priority > 0 else "CURRENT"
-            model_disp = urllib.parse.unquote(extra_headers.get("X-Applied-Model", ""))
-            scale_disp = extra_headers.get("X-Scale-Mode", "native")
-            print(
-                f"[GPU] [{role}] disk-read {extra_headers.get('X-Original-Size', '?')} -> "
-                f"{extra_headers.get('X-Output-Size', '?')} ({scale_disp}) | {model_disp} | {extra_headers.get('X-Inference-Ms', '?')}ms",
-                flush=True,
-            )
+            self._send_upscale_response(role, "disk-read", encoded, mime_type, extra_headers)
         except Exception as exc:
             if is_client_disconnect_exc(exc):
                 return

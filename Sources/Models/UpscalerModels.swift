@@ -639,6 +639,7 @@ public struct FlagshipUpscalerManifest: Codable, Sendable {
 // MARK: - 3.7 远程 PC 显卡算力超分配置模型
 
 public enum RemotePCOutputFormat: String, Codable, CaseIterable, Identifiable, Sendable {
+    case auto = "auto"
     case webp = "webp"
     case jpeg = "jpeg"
 
@@ -646,8 +647,17 @@ public enum RemotePCOutputFormat: String, Codable, CaseIterable, Identifiable, S
 
     public var displayName: String {
         switch self {
-        case .webp: return "WebP 高清高压缩（推荐）"
-        case .jpeg: return "JPEG 兼容极速"
+        case .auto: return "智能（内网 JPEG · 公网 WebP）"
+        case .webp: return "WebP 高清高压缩"
+        case .jpeg: return "JPEG 极速硬件解码"
+        }
+    }
+
+    public var shortName: String {
+        switch self {
+        case .auto: return "智能"
+        case .webp: return "WebP"
+        case .jpeg: return "JPEG"
         }
     }
 }
@@ -747,7 +757,7 @@ public struct RemotePCInferenceConfig: Codable, Equatable, Hashable, Sendable {
         bwModelID: String = "",
         autoRouteBW: Bool = true,
         inkEnhance: Bool = false,
-        outputFormat: RemotePCOutputFormat = .webp,
+        outputFormat: RemotePCOutputFormat = .auto,
         outputQuality: Int = 90,
         maxOutputLongEdge: Int = 4096,
         offlineFallback: RemotePCOfflineFallbackMode = .fallbackLocalEngine,
@@ -772,7 +782,7 @@ public struct RemotePCInferenceConfig: Codable, Equatable, Hashable, Sendable {
         self.bwModelID = try c.decodeIfPresent(String.self, forKey: .bwModelID) ?? ""
         self.autoRouteBW = try c.decodeIfPresent(Bool.self, forKey: .autoRouteBW) ?? true
         self.inkEnhance = try c.decodeIfPresent(Bool.self, forKey: .inkEnhance) ?? false
-        self.outputFormat = try c.decodeIfPresent(RemotePCOutputFormat.self, forKey: .outputFormat) ?? .webp
+        self.outputFormat = try c.decodeIfPresent(RemotePCOutputFormat.self, forKey: .outputFormat) ?? .auto
         self.outputQuality = min(max(try c.decodeIfPresent(Int.self, forKey: .outputQuality) ?? 90, 65), 100)
         self.maxOutputLongEdge = max(1600, try c.decodeIfPresent(Int.self, forKey: .maxOutputLongEdge) ?? 4096)
         self.offlineFallback = try c.decodeIfPresent(RemotePCOfflineFallbackMode.self, forKey: .offlineFallback) ?? .fallbackLocalEngine

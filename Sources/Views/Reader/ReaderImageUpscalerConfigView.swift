@@ -748,6 +748,60 @@ public struct ReaderImageUpscalerConfigView: View {
                 Text(store.upscalerConfig.remotePC.outputScaleMode.subtitle)
                     .font(.caption2)
                     .foregroundColor(.white.opacity(0.62))
+
+                if store.upscalerConfig.remotePC.outputScaleMode == .native,
+                   RemotePCUpscalerRegistrySnapshot.scaleFactor(for: store.upscalerConfig.remotePC.modelID) >= 4 {
+                    HStack(spacing: 8) {
+                        Text("4x 原生像素极大且耗时较长，条漫推荐改用 2x 提速 3~4 倍")
+                            .font(.caption2)
+                            .foregroundColor(.orange)
+                        Spacer()
+                        Button("切 2x 画质") {
+                            store.upscalerConfig.remotePC.outputScaleMode = .scale2xQuality
+                        }
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.blue, in: Capsule())
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.top, 2)
+                }
+            }
+            .padding(10)
+            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("回传图像编码")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.white.opacity(0.88))
+                    Spacer()
+                    Text(store.upscalerConfig.remotePC.outputFormat.displayName)
+                        .font(.caption2.weight(.medium))
+                        .foregroundColor(.cyan)
+                }
+
+                HStack(spacing: 6) {
+                    ForEach(RemotePCOutputFormat.allCases) { fmt in
+                        let selected = store.upscalerConfig.remotePC.outputFormat == fmt
+                        Button {
+                            store.upscalerConfig.remotePC.outputFormat = fmt
+                        } label: {
+                            Text(fmt.shortName)
+                                .font(.caption2.weight(selected ? .bold : .medium))
+                                .foregroundColor(selected ? .white : .white.opacity(0.78))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(selected ? Color.blue : Color.white.opacity(0.12))
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
             }
             .padding(10)
             .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))

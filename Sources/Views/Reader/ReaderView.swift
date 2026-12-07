@@ -1134,9 +1134,10 @@ private final class ReaderPageSlot: ObservableObject {
         )
 
         // 视口驻留防抖：未命中超分缓存的页面，若用户正在高速拖动/滑过，先等待停稳确认再抢锁超分；
-        // 若途中用户继续滑走导致 Task 取消，直接退出不浪费计算与显存带宽
+        // PC 显卡算力在电脑端且随时可中途取消，停稳等待缩短至 220ms 与预载器对齐，消除无谓干等
         if deferRealtimeUpscaleUntilScrollCalm && !hasCachedUpscaled && ReaderScrollActivityGate.shared.isActivelyScrolling {
-            await ReaderScrollActivityGate.shared.waitUntilCalm(maxWaitNanoseconds: 650_000_000)
+            let calmWaitNs: UInt64 = (config.model == .remotePC) ? 220_000_000 : 650_000_000
+            await ReaderScrollActivityGate.shared.waitUntilCalm(maxWaitNanoseconds: calmWaitNs)
             guard !Task.isCancelled, loadGeneration == currentGeneration else { return }
         }
 
@@ -4116,13 +4117,21 @@ private struct ReaderUpscalerSheet: View {
                             }
                         }
 
+                        Picker("回传图像编码", selection: $config.remotePC.outputFormat) {
+                            ForEach(RemotePCOutputFormat.allCases) { fmt in
+                                Text(fmt.displayName).tag(fmt)
+                            }
+                        }
+
                         let nativeScale = RemotePCUpscalerRegistrySnapshot.scaleFactor(for: config.remotePC.modelID)
                         let effectiveMaxEdge = config.bypassSizeLimit
                             ? min(ImageUpscalerConfig.hardMaxOutputDimension, max(config.remotePC.maxOutputLongEdge, 8192))
                             : config.remotePC.maxOutputLongEdge
                         Text(
-                            config.remotePC.outputScaleMode == .native && nativeScale >= 4 && effectiveMaxEdge <= 4096
-                                ? "当前模型原生 \(nativeScale)x；普通页受最长边 \(effectiveMaxEdge)px 上限保护会缩回约 2.x，可在 PC 控制台调高上限或开启“解除超分尺寸限制”。"
+                            config.remotePC.outputScaleMode == .native && nativeScale >= 4
+                                ? (effectiveMaxEdge <= 4096
+                                    ? "当前 4x 模型原生体积大；若感觉传输/编码偏慢，建议改选「2x 画质」或「2x 极速」（清晰度近似且速度提升 3~4 倍）。"
+                                    : "当前 4x 满血输出单张像素极高，建议搭配「智能/JPEG」编码或按需切为「2x 画质」提速。")
                                 : "当前策略：\(config.remotePC.outputScaleMode.subtitle)"
                         )
                         .font(.caption2)

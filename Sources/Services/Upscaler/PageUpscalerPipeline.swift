@@ -518,6 +518,7 @@ private final class InFlightUpscaleEntry: @unchecked Sendable {
     var waiters: [UUID: CancellableUpscaleWaiter] = [:]
     var progressHandlers: [UUID: @Sendable (String) -> Void] = [:]
     var lastProgress: String = ""
+    var requiresDecodedImage: Bool = true
 }
 
 /// 统一页面超分调度器（管理 Anime4K 与 Waifu2x 执行、在途合并与近期显存级缓存）
@@ -559,7 +560,18 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
     private var pendingDiskWrites: [String: UIImage] = [:]
     private var pendingDiskWriteOrder: [String] = []
     private var diskWriteGeneration: UInt64 = 0
-    private let diskQueue = DispatchQueue(label: "com.selfsigned.kedaonlinereader.upscaler.diskcache", qos: .background)
+    private let diskReadQueue = DispatchQueue(
+        label: "com.selfsigned.kedaonlinereader.upscaler.diskread",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
+    private let diskWriteQueue = DispatchQueue(
+        label: "com.selfsigned.kedaonlinereader.upscaler.diskwrite",
+        qos: .utility
+    )
+    private static let trimStateLock = NSLock()
+    private static var lastTrimTime: CFTimeInterval = 0
+    private static var writesSinceLastTrim: Int = 0
     private let diskCacheDirectory: URL = {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
@@ -603,7 +615,7 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
         diskStateLock.unlock()
 
         let dir = diskCacheDirectory
-        diskQueue.async {
+        diskWriteQueue.async {
             let fm = FileManager.default
             if let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
                 for url in files {
@@ -718,6 +730,7 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
         config: ImageUpscalerConfig,
         isEnabled: Bool = true,
         priority: Int = 0,
+        allowZeroDecodePreload: Bool = false,
         progress: (@Sendable (String) -> Void)? = nil
     ) async -> ProcessedPageImage {
         let origSize = pixelSize(of: image)
@@ -832,6 +845,7 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
             origSize: origSize,
             config: config,
             priority: priority,
+            allowZeroDecodePreload: allowZeroDecodePreload,
             waiterID: waiterID,
             waiter: waiter,
             progress: progress
@@ -869,6 +883,7 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
         origSize: CGSize,
         config: ImageUpscalerConfig,
         priority: Int,
+        allowZeroDecodePreload: Bool,
         waiterID: UUID,
         waiter: CancellableUpscaleWaiter,
         progress: (@Sendable (String) -> Void)?
@@ -881,10 +896,17 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
             if let progress {
                 existing.progressHandlers[waiterID] = progress
             }
+            if priority == 0 {
+                existing.requiresDecodedImage = true
+                if config.model == .remotePC && existing.lastProgress == "预载排队..." {
+                    existing.lastProgress = "电脑显卡推理中..."
+                }
+            }
             return (existing, existing.lastProgress)
         }
 
         let newEntry = InFlightUpscaleEntry()
+        newEntry.requiresDecodedImage = (priority == 0) || !allowZeroDecodePreload
         newEntry.waiters[waiterID] = waiter
         if let progress {
             newEntry.progressHandlers[waiterID] = progress
@@ -908,6 +930,13 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
         return (newEntry, "")
     }
 
+    private func requiresDecodedImageSnapshot(for entry: InFlightUpscaleEntry) -> Bool {
+        inFlightLock.lock()
+        let required = entry.requiresDecodedImage
+        inFlightLock.unlock()
+        return required
+    }
+
     private func executeUpscale(
         image: UIImage,
         origSize: CGSize,
@@ -924,6 +953,7 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
             var appliedModel: ImageUpscalerModel = config.model
             var customNotice: String? = nil
             var rawEncodedDataForDisk: Data? = nil
+            var remoteDidSkipDecode = false
 
             switch config.model {
             case .anime4k:
@@ -968,6 +998,11 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
                     pageKey: pageKey,
                     config: config,
                     priority: priority,
+                    oversizePixelCostThreshold: Self.maxSingleCachedImageCost,
+                    shouldDecodeOversize: { [weak self, weak entry] in
+                        guard let self, let entry else { return true }
+                        return self.requiresDecodedImageSnapshot(for: entry)
+                    },
                     progress: { [weak self] pct in
                         self?.broadcastProgress(pct, entry: entry)
                     }
@@ -976,34 +1011,62 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
                 appliedModel = remoteOut.appliedModel
                 customNotice = remoteOut.notice
                 rawEncodedDataForDisk = remoteOut.rawEncodedData
+                remoteDidSkipDecode = remoteOut.didSkipDecode
             }
 
-            // 在后台线程预解码并提前上传 IOSurface 共享显存，确保主线程显示超清大图时 0ms 无阻塞提交
-            let preparedEnhanced = enhanced.preparingForDisplay() ?? enhanced
+            let shouldPersistCache = (appliedModel == config.model)
+            var preparedEnhanced: UIImage
+            if remoteDidSkipDecode {
+                // 后台超限预载零解码：先可靠落盘原字节，再复核是否有前台视图中途接管需出图
+                if shouldPersistCache {
+                    await storeToDiskCacheReliable(
+                        image: enhanced,
+                        keyString: keyString,
+                        rawEncodedData: rawEncodedDataForDisk
+                    )
+                }
+                if requiresDecodedImageSnapshot(for: entry),
+                   let rawData = rawEncodedDataForDisk,
+                   let lateDecoded = await Task.detached(priority: .userInitiated, operation: {
+                       autoreleasepool {
+                           guard let img = UIImage(data: rawData) else { return nil as UIImage? }
+                           return img.preparingForDisplay() ?? img
+                       }
+                   }).value {
+                    preparedEnhanced = lateDecoded
+                } else {
+                    preparedEnhanced = enhanced
+                }
+            } else {
+                // 远端 PC 服务已在后台线程执行过一次 preparingForDisplay()，不再重复第二次上传显存
+                preparedEnhanced = (config.model == .remotePC)
+                    ? enhanced
+                    : (enhanced.preparingForDisplay() ?? enhanced)
+                if shouldPersistCache {
+                    let outSizeForCache = pixelSize(of: preparedEnhanced)
+                    let cost = Int(outSizeForCache.width * outSizeForCache.height * 4)
+                    if cost > 0 && cost <= Self.maxSingleCachedImageCost {
+                        resultCache.setObject(preparedEnhanced, forKey: cacheKey, cost: cost)
+                    }
+                    if priority > 0 && config.model == .remotePC {
+                        // PC 显卡后台多页接力预载：直接将服务端压缩好的原字节高效落盘（免二次重编码）后再继续下一页
+                        await storeToDiskCacheReliable(
+                            image: preparedEnhanced,
+                            keyString: keyString,
+                            rawEncodedData: rawEncodedDataForDisk
+                        )
+                    } else {
+                        storeToDiskCacheAsync(
+                            image: preparedEnhanced,
+                            keyString: keyString,
+                            rawEncodedData: rawEncodedDataForDisk
+                        )
+                    }
+                }
+            }
 
             let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - start) * 1000)
             let outSize = pixelSize(of: preparedEnhanced)
-            let shouldPersistCache = (appliedModel == config.model)
-            if shouldPersistCache {
-                let cost = Int(outSize.width * outSize.height * 4)
-                if cost > 0 && cost <= Self.maxSingleCachedImageCost {
-                    resultCache.setObject(preparedEnhanced, forKey: cacheKey, cost: cost)
-                }
-                if priority > 0 && config.model == .remotePC {
-                    // PC 显卡后台多页接力预载：直接将服务端压缩好的原字节高效落盘（免二次重编码）后再继续下一页
-                    await storeToDiskCacheReliable(
-                        image: preparedEnhanced,
-                        keyString: keyString,
-                        rawEncodedData: rawEncodedDataForDisk
-                    )
-                } else {
-                    storeToDiskCacheAsync(
-                        image: preparedEnhanced,
-                        keyString: keyString,
-                        rawEncodedData: rawEncodedDataForDisk
-                    )
-                }
-            }
 
             return ProcessedPageImage(
                 image: preparedEnhanced,
@@ -1092,7 +1155,7 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
             return nil
         }
         return await withCheckedContinuation { continuation in
-            diskQueue.async {
+            diskReadQueue.async { [weak self] in
                 autoreleasepool {
                     guard let data = try? Data(contentsOf: fileURL),
                           let rawImg = UIImage(data: data) else {
@@ -1101,12 +1164,14 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
                         return
                     }
                     let img = rawImg.preparingForDisplay() ?? rawImg
-                    // 刷新修改时间作为 LRU 最近访问标记
-                    try? FileManager.default.setAttributes(
-                        [.modificationDate: Date()],
-                        ofItemAtPath: fileURL.path
-                    )
                     continuation.resume(returning: img)
+                    // 延迟在写队列异步更新 LRU 时间戳，绝不拖延前台读盘返回
+                    self?.diskWriteQueue.async {
+                        try? FileManager.default.setAttributes(
+                            [.modificationDate: Date()],
+                            ofItemAtPath: fileURL.path
+                        )
+                    }
                 }
             }
         }
@@ -1125,7 +1190,7 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
         let maxCount = Self.maxDiskCacheFileCount
 
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            diskQueue.async {
+            diskWriteQueue.async {
                 if let rawData = rawEncodedData, !rawData.isEmpty {
                     autoreleasepool {
                         let fm = FileManager.default
@@ -1179,7 +1244,7 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
             let expectedGen = diskWriteGeneration
             diskStateLock.unlock()
 
-            diskQueue.async { [weak self] in
+            diskWriteQueue.async { [weak self] in
                 guard let self else { return }
                 self.diskStateLock.lock()
                 let genValid = (self.diskWriteGeneration == expectedGen)
@@ -1212,7 +1277,7 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
         let quality = Self.diskJpegQuality
 
         // 错峰延迟 480ms 再启动 JPEG 压缩写盘，彻底错开主线程上屏换图与惯性滑行峰值
-        diskQueue.asyncAfter(deadline: .now() + 0.48) { [weak self] in
+        diskWriteQueue.asyncAfter(deadline: .now() + 0.48) { [weak self] in
             guard let self else { return }
 
             // 内存警告已触发、或该图已因连续高速翻页被新图挤出暂存窗口，直接跳过耗时的 JPEG 编码以防堆内存积压
@@ -1264,6 +1329,17 @@ public final class PageUpscalerPipeline: @unchecked Sendable {
     }
 
     private static func trimDiskCacheIfNeeded(in directory: URL, maxBytes: Int64, maxCount: Int) {
+        let now = CFAbsoluteTimeGetCurrent()
+        trimStateLock.lock()
+        writesSinceLastTrim += 1
+        let shouldScan = (writesSinceLastTrim >= 6) || (now - lastTrimTime >= 10.0)
+        if shouldScan {
+            writesSinceLastTrim = 0
+            lastTrimTime = now
+        }
+        trimStateLock.unlock()
+        guard shouldScan else { return }
+
         let fm = FileManager.default
         let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey]
         guard let urls = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys)) else {
