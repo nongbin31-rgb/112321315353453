@@ -1662,6 +1662,11 @@ public enum ReaderTextureType: String, Codable, CaseIterable, Identifiable, Send
     case whiteWall      = "Texture_2_white_wall"          // 白墙灰泥
     case tissueMarble   = "Texture_4_tissue_marble"       // 厕纸/大理石纹
     case wood           = "Texture_5_wood"                // 木板
+    case canvas         = "Texture_7_canvas"              // 画布纸
+    case crumple        = "Texture_8_crumple"             // 揉皱纸
+    case speckle        = "Texture_9_speckle"             // 斑点纸
+    case stucco         = "Texture_10_stucco"             // 灰泥
+    case vintage        = "Texture_11_vintage"            // 复古棉纸
 
     public var id: String { rawValue }
 
@@ -1696,6 +1701,11 @@ public enum ReaderTextureType: String, Codable, CaseIterable, Identifiable, Send
         case .whiteWall:    return "白墙"
         case .tissueMarble: return "厕纸"
         case .wood:         return "木板"
+        case .canvas:       return "画布"
+        case .crumple:      return "揉皱纸"
+        case .speckle:      return "斑点纸"
+        case .stucco:       return "灰泥"
+        case .vintage:      return "复古"
         }
     }
 
@@ -1707,6 +1717,11 @@ public enum ReaderTextureType: String, Codable, CaseIterable, Identifiable, Send
         case .whiteWall:    return "白墙"
         case .tissueMarble: return "厕纸"
         case .wood:         return "木板"
+        case .canvas:       return "画布"
+        case .crumple:      return "揉皱"
+        case .speckle:      return "斑点"
+        case .stucco:       return "灰泥"
+        case .vintage:      return "复古"
         }
     }
 
@@ -1732,6 +1747,21 @@ public enum ReaderTextureType: String, Codable, CaseIterable, Identifiable, Send
         case .wood:
             // 浅色实木肌理：温润轻木原色 (RGB: 237, 228, 211)
             return UIColor(red: 0.929, green: 0.894, blue: 0.827, alpha: 1.0)
+        case .canvas:
+            // 画布纸：微暖水彩画布米白 (RGB: 253, 252, 249)
+            return UIColor(red: 0.992, green: 0.988, blue: 0.976, alpha: 1.0)
+        case .crumple:
+            // 揉皱纸：清透素白折叠纸基 (RGB: 252, 252, 251)
+            return UIColor(red: 0.988, green: 0.988, blue: 0.984, alpha: 1.0)
+        case .speckle:
+            // 斑点纸：自然原浆米白 (RGB: 251, 249, 245)
+            return UIColor(red: 0.984, green: 0.976, blue: 0.961, alpha: 1.0)
+        case .stucco:
+            // 矿物质灰泥：素雅浅石灰 (RGB: 246, 246, 244)
+            return UIColor(red: 0.965, green: 0.965, blue: 0.957, alpha: 1.0)
+        case .vintage:
+            // 复古棉纸：温润做旧书页米黄 (RGB: 247, 241, 227)
+            return UIColor(red: 0.969, green: 0.945, blue: 0.890, alpha: 1.0)
         }
     }
     #endif

@@ -73,6 +73,11 @@ public final class ReaderTextureCache: @unchecked Sendable {
         case .whiteWall:    return 260.0
         case .tissueMarble: return 280.0
         case .wood:         return 320.0
+        case .canvas:       return 170.0
+        case .crumple:      return 256.0
+        case .speckle:      return 180.0
+        case .stucco:       return 180.0
+        case .vintage:      return 220.0
         }
     }
 
@@ -1207,6 +1212,11 @@ public final class ReaderTextureCache: @unchecked Sendable {
         case .whiteWall:    return "Texture_2"
         case .tissueMarble: return "Texture_4"
         case .wood:         return "Texture_5"
+        case .canvas:       return "Texture_7"
+        case .crumple:      return "Texture_8"
+        case .speckle:      return "Texture_9"
+        case .stucco:       return "Texture_10"
+        case .vintage:      return "Texture_11"
         }
     }
 
